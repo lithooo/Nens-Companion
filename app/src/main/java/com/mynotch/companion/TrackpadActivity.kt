@@ -1,10 +1,12 @@
 package com.mynotch.companion
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,10 +17,12 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.OvershootInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -40,9 +44,15 @@ class TrackpadActivity : AppCompatActivity() {
     private var sockClient: HybridClient.TrackpadSocketClient? = null
     private lateinit var pcConfig: PairedPcConfig
 
+    private lateinit var mainCol: LinearLayout
     private lateinit var topBar: LinearLayout
     private lateinit var controlStrip: LinearLayout
     private lateinit var clickRow: LinearLayout
+    private lateinit var canvasStack: FrameLayout
+    private lateinit var landscapeRail: ScrollView
+    private lateinit var landscapeRailCol: LinearLayout
+    private lateinit var kbCtrl: NetworkHelper.RemoteKeyboardController
+    private lateinit var floatingKbFab: Button
     private lateinit var statusTv: TextView
     private lateinit var screenBtn: Button
     private lateinit var qualityBtn: Button
@@ -58,6 +68,7 @@ class TrackpadActivity : AppCompatActivity() {
     private var sharpQuality = false
     private var directTouch = false
     private var isFullscreen = false
+    private var kbBarExpanded = false
     private var lastZoomBoundaryHit = 0
     private var monitors: List<MonitorInfo> = listOf(MonitorInfo(0, "Display 1", 1920, 1080, true))
     private var selectedMonitorIdx = 0
@@ -135,9 +146,9 @@ class TrackpadActivity : AppCompatActivity() {
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
-        val mainCol = LinearLayout(this).apply {
+        mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, (14 * d).toInt(), pad, (14 * d).toInt())
+            setPadding(pad, (12 * d).toInt(), pad, (12 * d).toInt())
         }
 
         // Top Bar
@@ -161,10 +172,11 @@ class TrackpadActivity : AppCompatActivity() {
         titleCol.addView(statusTv)
 
         val kbBtn = Button(this).apply {
-            text = "⌨ KB"
+            text = "⌨ Bar"
             textSize = 12f
             setTextColor(Color.parseColor("#E0F2FE"))
             setBackgroundResource(R.drawable.pill_chip)
+            setOnClickListener { toggleFloatingKeyboardBar(showImeWhenOpening = true) }
         }
         val closeBtn = Button(this).apply {
             text = "Close"
@@ -454,21 +466,75 @@ class TrackpadActivity : AppCompatActivity() {
                 else -> false
             }
         }
-        mainCol.addView(surface, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            bottomMargin = (8 * d).toInt()
-        })
+        // Collapsible Floating Keyboard + 12-Chip Shortcut Bar stacked cleanly on top of canvas
+        canvasStack = FrameLayout(this)
+        canvasStack.addView(surface, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
 
-        // Scrollable Pure OLED PC Shortcut Bar + Hidden Unicode Keyboard Sentinel
-        NetworkHelper.attachRemoteKeyboardAndShortcutBar(
+        val kbHostCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E60B0B0E"))
+                cornerRadius = 16 * d
+            }
+            setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (2 * d).toInt())
+        }
+        kbCtrl = NetworkHelper.attachRemoteKeyboardAndShortcutBarCtrl(
             activity = this,
-            parent = mainCol,
-            toggleButton = kbBtn,
+            parent = kbHostCol,
+            toggleButton = null,
             onText = { txt -> sendExec.execute { sockClient?.sendText(txt) } },
             onKey = { k -> sendKey(k) },
             onCombo = { c -> sendExec.execute { sockClient?.sendCombo(c) } },
         )
+        kbHostCol.visibility = View.GONE
+        kbHostCol.alpha = 0f
 
-        // Click + Slides Row
+        floatingKbFab = Button(this).apply {
+            text = "⌨"
+            textSize = 15f
+            setTextColor(Color.parseColor("#E0F2FE"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC141418"))
+                cornerRadius = 20 * d
+            }
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                HapticHelper.tap(it)
+                toggleFloatingKeyboardBar(showImeWhenOpening = false)
+            }
+        }
+        // Long-press floating toggle directly opens the phone soft keyboard too
+        floatingKbFab.setOnLongClickListener {
+            HapticHelper.tap(it)
+            toggleFloatingKeyboardBar(showImeWhenOpening = true)
+            true
+        }
+
+        val kbTrayWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+        kbTrayWrap.addView(floatingKbFab, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()).apply {
+            bottomMargin = (6 * d).toInt()
+        })
+        kbTrayWrap.addView(kbHostCol, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        canvasStack.addView(kbTrayWrap, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END,
+        ).apply {
+            marginStart = (8 * d).toInt()
+            marginEnd = (8 * d).toInt()
+            bottomMargin = (8 * d).toInt()
+        })
+
+        // Click + Slides Row (Portrait)
         clickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val lBtn = Button(this).apply {
             text = "Left"
@@ -516,7 +582,27 @@ class TrackpadActivity : AppCompatActivity() {
         clickRow.addView(prevBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (6 * d).toInt() })
         clickRow.addView(nextBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (6 * d).toInt() })
         clickRow.addView(resetZoomBtn, LinearLayout.LayoutParams((46 * d).toInt(), (44 * d).toInt()))
+
+        // Translucent Right Control Rail (Landscape mode)
+        landscapeRailCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC121216"))
+                cornerRadius = 16 * d
+            }
+            setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+        }
+        landscapeRail = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(landscapeRailCol)
+        }
+
+        mainCol.addView(canvasStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            bottomMargin = (8 * d).toInt()
+        })
         mainCol.addView(clickRow)
+        mainCol.addView(landscapeRail, LinearLayout.LayoutParams((108 * d).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
 
         root.addView(mainCol, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -543,10 +629,138 @@ class TrackpadActivity : AppCompatActivity() {
 
         setContentView(root)
         NetworkHelper.applySafeInsets(this, mainCol)
+        applyOrientationLayout(resources.configuration.orientation)
         refreshModeButtons()
         loadMonitors()
         if (liveScreenOn) {
             toggleLiveScreen(true)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyOrientationLayout(newConfig.orientation)
+        screenImg.post { updateImageMatrix() }
+    }
+
+    private fun toggleFloatingKeyboardBar(showImeWhenOpening: Boolean) {
+        kbBarExpanded = !kbBarExpanded
+        val barHost = kbCtrl.container.parent as? View ?: kbCtrl.container
+        if (kbBarExpanded) {
+            barHost.visibility = View.VISIBLE
+            barHost.translationY = 18f * resources.displayMetrics.density
+            barHost.alpha = 0f
+            barHost.animate()
+                .translationY(0f)
+                .alpha(1f)
+                .setDuration(220L)
+                .setInterpolator(OvershootInterpolator(0.9f))
+                .start()
+            floatingKbFab.text = "✕"
+            if (showImeWhenOpening) {
+                kbCtrl.setImeOpen(true)
+            }
+        } else {
+            kbCtrl.setImeOpen(false)
+            barHost.animate()
+                .translationY(16f * resources.displayMetrics.density)
+                .alpha(0f)
+                .setDuration(150L)
+                .withEndAction {
+                    if (!kbBarExpanded) barHost.visibility = View.GONE
+                }
+                .start()
+            floatingKbFab.text = "⌨"
+        }
+    }
+
+    private fun populateLandscapeRail() {
+        landscapeRailCol.removeAllViews()
+        val d = resources.displayMetrics.density
+        val specs = listOf<Pair<String, () -> Unit>>(
+            (if (liveScreenOn) "Screen ON" else "Screen OFF") to { toggleLiveScreen(!liveScreenOn) },
+            (if (sharpQuality) "Sharp" else "Smooth") to {
+                sharpQuality = !sharpQuality
+                Prefs.setStreamSharpMode(this, sharpQuality)
+                refreshModeButtons()
+                if (liveScreenOn) {
+                    stopScreenStream()
+                    startScreenStream()
+                }
+            },
+            ("Mon ${selectedMonitorIdx + 1}/${monitors.size.coerceAtLeast(1)}") to { cycleMonitor() },
+            (if (directTouch) "Direct" else "Pad") to {
+                directTouch = !directTouch
+                Prefs.setDirectTouchMode(this, directTouch)
+                refreshModeButtons()
+            },
+            "⌨ IME" to {
+                if (!kbBarExpanded) toggleFloatingKeyboardBar(showImeWhenOpening = true)
+                else kbCtrl.setImeOpen(!kbCtrl.isImeOpen())
+            },
+            "1x" to {
+                zoomScale = 1f
+                panX = 0f
+                panY = 0f
+                updateImageMatrix()
+            },
+            (if (isFullscreen) "Exit FS" else "Full") to { setFullscreenMode(!isFullscreen) },
+            "Close" to { finish() },
+        )
+        for ((lbl, act) in specs) {
+            val b = Button(this).apply {
+                text = lbl
+                textSize = 11f
+                setTextColor(
+                    when {
+                        lbl == "Screen ON" -> Color.parseColor("#A7F3D0")
+                        lbl == "Sharp" -> Color.parseColor("#38BDF8")
+                        lbl == "Smooth" -> Color.parseColor("#34D399")
+                        lbl == "Close" -> Color.parseColor("#FCA5A5")
+                        else -> Color.WHITE
+                    }
+                )
+                setBackgroundResource(if (lbl == "Screen ON") R.drawable.btn_emerald else R.drawable.pill_chip)
+                setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
+                setOnClickListener {
+                    HapticHelper.tap(it)
+                    act()
+                }
+            }
+            landscapeRailCol.addView(b, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (36 * d).toInt(),
+            ).apply { bottomMargin = (5 * d).toInt() })
+        }
+    }
+
+    private fun applyOrientationLayout(orientation: Int) {
+        val isLand = orientation == Configuration.ORIENTATION_LANDSCAPE
+        val d = resources.displayMetrics.density
+        if (isLand) {
+            mainCol.orientation = LinearLayout.HORIZONTAL
+            mainCol.setPadding((8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt())
+            topBar.visibility = View.GONE
+            controlStrip.visibility = View.GONE
+            clickRow.visibility = View.GONE
+            landscapeRail.visibility = if (isFullscreen) View.GONE else View.VISIBLE
+            canvasStack.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = if (isFullscreen) 0 else (8 * d).toInt()
+            }
+            populateLandscapeRail()
+        } else {
+            mainCol.orientation = LinearLayout.VERTICAL
+            val pad = (16 * d).toInt()
+            mainCol.setPadding(pad, (12 * d).toInt(), pad, (12 * d).toInt())
+            landscapeRail.visibility = View.GONE
+            if (!isFullscreen) {
+                topBar.visibility = View.VISIBLE
+                controlStrip.visibility = View.VISIBLE
+                clickRow.visibility = View.VISIBLE
+            }
+            canvasStack.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                bottomMargin = (8 * d).toInt()
+            }
         }
     }
 
@@ -609,22 +823,35 @@ class TrackpadActivity : AppCompatActivity() {
             liveScreenOn -> "Live Screen Trackpad · Double-Tap-Hold Drag · Pinch Zoom"
             else -> "Relative Trackpad · Double-Tap-Hold Drag (Screen Stream OFF)"
         }
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            populateLandscapeRail()
+        }
     }
 
     private fun setFullscreenMode(fs: Boolean) {
         isFullscreen = fs
         val ctrl = WindowCompat.getInsetsController(window, window.decorView)
+        val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (fs) {
             topBar.visibility = View.GONE
             controlStrip.visibility = View.GONE
             clickRow.visibility = View.GONE
+            landscapeRail.visibility = View.GONE
             exitFsBtn.visibility = View.VISIBLE
             ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             ctrl.hide(WindowInsetsCompat.Type.systemBars())
         } else {
-            topBar.visibility = View.VISIBLE
-            controlStrip.visibility = View.VISIBLE
-            clickRow.visibility = View.VISIBLE
+            if (!isLand) {
+                topBar.visibility = View.VISIBLE
+                controlStrip.visibility = View.VISIBLE
+                clickRow.visibility = View.VISIBLE
+                landscapeRail.visibility = View.GONE
+            } else {
+                topBar.visibility = View.GONE
+                controlStrip.visibility = View.GONE
+                clickRow.visibility = View.GONE
+                landscapeRail.visibility = View.VISIBLE
+            }
             exitFsBtn.visibility = View.GONE
             ctrl.show(WindowInsetsCompat.Type.systemBars())
         }

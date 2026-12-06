@@ -38,6 +38,8 @@ class AppleCapsuleSliderView(context: Context) : View(context) {
 
     private var expandFraction = 0f
     private var dragging = false
+    val isDragging: Boolean
+        get() = dragging
     private var lastHapticStep = -1
     private var expandAnim: ValueAnimator? = null
 
@@ -92,6 +94,7 @@ class AppleCapsuleSliderView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (dragging) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     updateFromTouchX(event.x)
                 }
                 return true

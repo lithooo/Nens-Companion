@@ -20,7 +20,9 @@ import java.net.Socket
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -108,6 +110,12 @@ data class AppAudioSessionItem(
     val muted: Boolean,
 )
 
+data class AudioOutputDeviceItem(
+    val id: String,
+    val name: String,
+    val isDefault: Boolean,
+)
+
 data class RemoteClipboardItem(
     val id: Long,
     val kind: String,
@@ -190,9 +198,14 @@ object HybridClient {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val params = sslSock.sslParameters
             params.serverNames = listOf(SNIHostName(host))
+            params.endpointIdentificationAlgorithm = "HTTPS"
             sslSock.sslParameters = params
         }
         sslSock.startHandshake()
+        if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, sslSock.session)) {
+            runCatching { sslSock.close() }
+            throw SSLPeerUnverifiedException("TLS hostname mismatch for $host")
+        }
         return sslSock
     }
 
@@ -1234,6 +1247,36 @@ object HybridClient {
         )
         val r = JSONObject(respBody)
         return r.optInt("volume_pct", volumePct ?: 100).coerceIn(0, 100) to r.optBoolean("muted", muted ?: false)
+    }
+
+    fun fetchAudioOutputs(ctx: Context, cfg: PairedPcConfig): List<AudioOutputDeviceItem> {
+        val (respBody, _) = sendHttpRequest(cfg, "GET", "/remote/audio-outputs", "application/json", ByteArray(0), ctx = ctx)
+        val o = JSONObject(respBody)
+        val arr = o.optJSONArray("outputs") ?: return emptyList()
+        val out = ArrayList<AudioOutputDeviceItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val id = a.optString("id", "").trim()
+            if (id.isEmpty()) continue
+            out.add(
+                AudioOutputDeviceItem(
+                    id = id,
+                    name = a.optString("name", "Audio Output"),
+                    isDefault = a.optBoolean("is_default", false),
+                )
+            )
+        }
+        return out
+    }
+
+    fun setAudioOutput(cfg: PairedPcConfig, id: String): String {
+        val body = JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8)
+        val (respBody, _) = sendHttpRequest(cfg, "POST", "/remote/audio-output", "application/json", body)
+        val r = JSONObject(respBody)
+        if (!r.optBoolean("ok", false)) {
+            error(r.optString("error", "Failed to switch audio output"))
+        }
+        return r.optString("active_id", id)
     }
 
     fun fetchFocusStatus(ctx: Context, cfg: PairedPcConfig): RemoteFocusStatus {

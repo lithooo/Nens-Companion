@@ -31,6 +31,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -39,11 +40,19 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 class ContinuityCameraActivity : AppCompatActivity() {
+    private enum class DocOutputMode(val label: String) {
+        COLOR("Color"),
+        BW_DOC("B&W Doc"),
+        COMPACT_PDF("Compact PDF"),
+    }
+
     private lateinit var previewView: PreviewView
     private lateinit var titleTv: TextView
     private lateinit var statusTv: TextView
     private lateinit var photoModeBtn: Button
     private lateinit var docModeBtn: Button
+    private lateinit var docFormatRow: LinearLayout
+    private val docFormatBtns = mutableMapOf<DocOutputMode, Button>()
     private lateinit var docToolsRow: LinearLayout
     private lateinit var enhanceBtn: Button
     private lateinit var undoPageBtn: Button
@@ -55,6 +64,7 @@ class ContinuityCameraActivity : AppCompatActivity() {
     private var targetAi: Boolean = false
     private var scanDocMode: Boolean = false
     private var enhanceDoc: Boolean = true
+    private var docOutputMode: DocOutputMode = DocOutputMode.COLOR
     private val scannedPages = mutableListOf<File>()
     private val ioExec = Executors.newSingleThreadExecutor()
 
@@ -142,6 +152,31 @@ class ContinuityCameraActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#AA000000"))
             setPadding(pad, (12 * d).toInt(), pad, (16 * d).toInt())
         }
+
+        docFormatRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        DocOutputMode.entries.forEachIndexed { idx, mode ->
+            val b = Button(this).apply {
+                text = mode.label
+                textSize = 11.5f
+                setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
+                setOnClickListener {
+                    HapticHelper.tap(it)
+                    docOutputMode = mode
+                    refreshModeUi()
+                }
+            }
+            docFormatBtns[mode] = b
+            docFormatRow.addView(b, LinearLayout.LayoutParams(0, (34 * d).toInt(), 1f).apply {
+                if (idx < DocOutputMode.entries.lastIndex) marginEnd = (6 * d).toInt()
+            })
+        }
+        bottomWrap.addView(docFormatRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = (8 * d).toInt() })
 
         docToolsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -240,12 +275,20 @@ class ContinuityCameraActivity : AppCompatActivity() {
     private fun refreshModeUi() {
         if (scanDocMode) {
             titleTv.text = "Document Scanner → PC PDF"
-            statusTv.text = "Captured ${scannedPages.size} page(s) · Snap pages then Send PDF"
+            statusTv.text = "Captured ${scannedPages.size} page(s) · ${docOutputMode.label} · Auto-crop"
+            docFormatRow.visibility = View.VISIBLE
             docToolsRow.visibility = View.VISIBLE
             shutterBtn.text = "+ Add Page"
             sendPdfBtn.text = "Send PDF (${scannedPages.size})"
             sendPdfBtn.isEnabled = scannedPages.isNotEmpty()
             undoPageBtn.isEnabled = scannedPages.isNotEmpty()
+
+            docFormatBtns.forEach { (m, btn) ->
+                val sel = m == docOutputMode
+                btn.setTextColor(Color.parseColor(if (sel) "#000000" else "#CBD5E1"))
+                btn.setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                btn.setBackgroundResource(if (sel) R.drawable.btn_primary else R.drawable.pill_chip)
+            }
 
             docModeBtn.setTextColor(Color.BLACK)
             docModeBtn.setTypeface(null, Typeface.BOLD)
@@ -256,6 +299,7 @@ class ContinuityCameraActivity : AppCompatActivity() {
         } else {
             titleTv.text = if (targetAi) "Continuity Camera → Ask AI" else "Continuity Camera → PC Shelf"
             statusTv.text = "Snap a photo to send straight to Nens on PC"
+            docFormatRow.visibility = View.GONE
             docToolsRow.visibility = View.GONE
             shutterBtn.text = "Snap Photo"
 
@@ -381,25 +425,103 @@ class ContinuityCameraActivity : AppCompatActivity() {
         }
     }
 
-    private fun enhanceDocumentBitmap(src: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    /**
+     * Lightweight bright-paper bounding-box trim on a downsampled luminance grid (~160px),
+     * falling back safely to full frame when background vs document contrast is subtle.
+     */
+    private fun autoCropDocument(src: Bitmap): Bitmap {
+        val sw = 160
+        val sh = ((src.height.toFloat() / src.width.coerceAtLeast(1)) * sw).toInt().coerceIn(40, 240)
+        val small = Bitmap.createScaledBitmap(src, sw, sh, true)
+        val px = IntArray(sw * sh)
+        small.getPixels(px, 0, sw, 0, 0, sw, sh)
+        if (small !== src) small.recycle()
+
+        val luma = FloatArray(sw * sh)
+        var minL = 255f
+        var maxL = 0f
+        for (i in px.indices) {
+            val c = px[i]
+            val lum = 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
+            luma[i] = lum
+            if (lum < minL) minL = lum
+            if (lum > maxL) maxL = lum
+        }
+        val span = maxL - minL
+        if (span < 35f) return src
+        val thresh = minL + span * 0.48f
+
+        var top = 0
+        var bottom = sh - 1
+        var left = 0
+        var right = sw - 1
+        fun rowBrightRatio(y: Int): Float {
+            var cnt = 0
+            val off = y * sw
+            for (x in 0 until sw) if (luma[off + x] >= thresh) cnt++
+            return cnt.toFloat() / sw
+        }
+        fun colBrightRatio(x: Int): Float {
+            var cnt = 0
+            for (y in 0 until sh) if (luma[y * sw + x] >= thresh) cnt++
+            return cnt.toFloat() / sh
+        }
+        while (top < sh / 3 && rowBrightRatio(top) < 0.22f) top++
+        while (bottom > sh * 2 / 3 && rowBrightRatio(bottom) < 0.22f) bottom--
+        while (left < sw / 3 && colBrightRatio(left) < 0.22f) left++
+        while (right > sw * 2 / 3 && colBrightRatio(right) < 0.22f) right--
+
+        val pad = 3
+        left = (left - pad).coerceAtLeast(0)
+        top = (top - pad).coerceAtLeast(0)
+        right = (right + pad).coerceAtMost(sw - 1)
+        bottom = (bottom + pad).coerceAtMost(sh - 1)
+        val cropWf = (right - left + 1).toFloat() / sw
+        val cropHf = (bottom - top + 1).toFloat() / sh
+        if (cropWf < 0.42f || cropHf < 0.42f || (cropWf > 0.96f && cropHf > 0.96f)) {
+            return src
+        }
+        val x0 = ((left.toFloat() / sw) * src.width).toInt().coerceIn(0, src.width - 2)
+        val y0 = ((top.toFloat() / sh) * src.height).toInt().coerceIn(0, src.height - 2)
+        val cw = (((right - left + 1).toFloat() / sw) * src.width).toInt().coerceIn(2, src.width - x0)
+        val ch = (((bottom - top + 1).toFloat() / sh) * src.height).toInt().coerceIn(2, src.height - y0)
+        return Bitmap.createBitmap(src, x0, y0, cw, ch)
+    }
+
+    private fun enhanceDocumentBitmap(src: Bitmap, mode: DocOutputMode, applyContrast: Boolean): Bitmap {
+        val cropped = autoCropDocument(src)
+        val out = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val contrast = 1.42f
-        val brightness = -32f
-        val satMatrix = ColorMatrix().apply { setSaturation(0.15f) }
-        val contrastMatrix = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, brightness,
-                0f, contrast, 0f, 0f, brightness,
-                0f, 0f, contrast, 0f, brightness,
-                0f, 0f, 0f, 1f, 0f,
+        val (sat, contrast, brightness) = when {
+            mode == DocOutputMode.BW_DOC -> Triple(0.0f, if (applyContrast) 1.72f else 1.38f, -52f)
+            mode == DocOutputMode.COMPACT_PDF -> Triple(if (applyContrast) 0.55f else 0.9f, 1.24f, -14f)
+            applyContrast -> Triple(0.95f, 1.28f, -16f)
+            else -> Triple(1.0f, 1.0f, 0f)
+        }
+        val satMatrix = ColorMatrix().apply { setSaturation(sat) }
+        if (contrast != 1.0f || brightness != 0f) {
+            val contrastMatrix = ColorMatrix(
+                floatArrayOf(
+                    contrast, 0f, 0f, 0f, brightness,
+                    0f, contrast, 0f, 0f, brightness,
+                    0f, 0f, contrast, 0f, brightness,
+                    0f, 0f, 0f, 1f, 0f,
+                )
             )
-        )
-        satMatrix.postConcat(contrastMatrix)
+            satMatrix.postConcat(contrastMatrix)
+        }
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(satMatrix)
         }
-        canvas.drawBitmap(src, 0f, 0f, paint)
+        canvas.drawBitmap(cropped, 0f, 0f, paint)
+        if (cropped !== src) cropped.recycle()
+        if (mode == DocOutputMode.COMPACT_PDF) {
+            val baos = ByteArrayOutputStream()
+            out.compress(Bitmap.CompressFormat.JPEG, 56, baos)
+            out.recycle()
+            val jpg = baos.toByteArray()
+            return BitmapFactory.decodeByteArray(jpg, 0, jpg.size) ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        }
         return out
     }
 
@@ -408,22 +530,25 @@ class ContinuityCameraActivity : AppCompatActivity() {
         val cfg = Prefs.getPairedPc(this) ?: return
         shutterBtn.isEnabled = false
         sendPdfBtn.isEnabled = false
-        statusTv.text = "Generating ${scannedPages.size}-page PDF..."
+        statusTv.text = "Generating ${scannedPages.size}-page ${docOutputMode.label} PDF..."
         val pagesCopy = scannedPages.toList()
         val applyEnhance = enhanceDoc
+        val mode = docOutputMode
 
         ioExec.execute {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val pdfFile = File(cacheDir, "Nens_Scan_$stamp.pdf")
             val doc = PdfDocument()
             try {
-                val a4W = 1240
-                val a4H = 1754
+                val isCompact = mode == DocOutputMode.COMPACT_PDF
+                val a4W = if (isCompact) 794 else 1240
+                val a4H = if (isCompact) 1123 else 1754
+                val maxSrcDim = if (isCompact) 1100 else 1650
                 pagesCopy.forEachIndexed { idx, file ->
-                    val rawBmp = decodeOrientedBitmap(file, 1650) ?: return@forEachIndexed
-                    val procBmp = if (applyEnhance) {
-                        enhanceDocumentBitmap(rawBmp).also { rawBmp.recycle() }
-                    } else rawBmp
+                    val rawBmp = decodeOrientedBitmap(file, maxSrcDim) ?: return@forEachIndexed
+                    val procBmp = enhanceDocumentBitmap(rawBmp, mode, applyEnhance).also {
+                        rawBmp.recycle()
+                    }
 
                     val pageInfo = PdfDocument.PageInfo.Builder(a4W, a4H, idx + 1).create()
                     val page = doc.startPage(pageInfo)

@@ -221,6 +221,13 @@ object NetworkHelper {
         ViewCompat.requestApplyInsets(rootInsetTarget)
     }
 
+    data class RemoteKeyboardController(
+        val container: LinearLayout,
+        val hiddenInput: EditText,
+        val isImeOpen: () -> Boolean,
+        val setImeOpen: (Boolean) -> Unit,
+    )
+
     /**
      * Reusable Mobile Keyboard Sentinel EditText + Pure #000000 OLED PC Shortcut Bar.
      * Diffs UTF-16/codepoint edits so Arabic, English, swipe IMEs, Backspace, and Enter work natively.
@@ -233,6 +240,24 @@ object NetworkHelper {
         onKey: (String) -> Unit,
         onCombo: (String) -> Unit,
     ): EditText {
+        return attachRemoteKeyboardAndShortcutBarCtrl(
+            activity = activity,
+            parent = parent,
+            toggleButton = toggleButton,
+            onText = onText,
+            onKey = onKey,
+            onCombo = onCombo,
+        ).hiddenInput
+    }
+
+    fun attachRemoteKeyboardAndShortcutBarCtrl(
+        activity: Activity,
+        parent: LinearLayout,
+        toggleButton: View?,
+        onText: (String) -> Unit,
+        onKey: (String) -> Unit,
+        onCombo: (String) -> Unit,
+    ): RemoteKeyboardController {
         val d = activity.resources.displayMetrics.density
         val sentinel = "\u200B"
         var prevText = sentinel
@@ -387,10 +412,9 @@ object NetworkHelper {
 
         val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         var kbOpen = false
-        toggleButton.setOnClickListener {
-            toggleButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            kbOpen = !kbOpen
-            if (kbOpen) {
+        val applyIme: (Boolean) -> Unit = { open ->
+            kbOpen = open
+            if (open) {
                 hiddenInput.requestFocus()
                 hiddenInput.post {
                     imm?.showSoftInput(hiddenInput, InputMethodManager.SHOW_IMPLICIT)
@@ -399,6 +423,10 @@ object NetworkHelper {
                 imm?.hideSoftInputFromWindow(hiddenInput.windowToken, 0)
                 hiddenInput.clearFocus()
             }
+        }
+        toggleButton?.setOnClickListener {
+            toggleButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            applyIme(!kbOpen)
         }
 
         val container = LinearLayout(activity).apply {
@@ -414,6 +442,11 @@ object NetworkHelper {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = (6 * d).toInt() },
         )
-        return hiddenInput
+        return RemoteKeyboardController(
+            container = container,
+            hiddenInput = hiddenInput,
+            isImeOpen = { kbOpen },
+            setImeOpen = applyIme,
+        )
     }
 }

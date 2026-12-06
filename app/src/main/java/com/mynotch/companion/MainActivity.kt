@@ -30,6 +30,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.TextUtils
@@ -53,6 +54,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.io.File
 import java.net.Socket
 import java.text.SimpleDateFormat
@@ -76,7 +78,13 @@ class MainActivity : AppCompatActivity() {
     private val navTabs = arrayOfNulls<TextView>(4)
     private lateinit var navIndicator: View
     private lateinit var navShell: FrameLayout
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private val pageContainers = arrayOfNulls<LinearLayout>(4)
+
+    // Swipe navigation state across main tabs
+    private var tabSwipeDownX = 0f
+    private var tabSwipeDownY = 0f
+    private var tabSwipeTracking = false
 
     // Thumbnail & Album Art caches
     private val transferThumbCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
@@ -113,6 +121,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var historyContainer: LinearLayout
 
     // Remote Tab Views
+    private data class AppMixerRowHolder(
+        val pid: Int,
+        val displayName: String,
+        val nameTv: TextView,
+        val muteBtn: Button,
+        val slider: AppleCapsuleSliderView,
+        var muted: Boolean,
+        var lastCommitMs: Long = 0L,
+    )
+
     private lateinit var remoteGlowBanner: View
     private lateinit var remoteHeaderSub: TextView
     private lateinit var remoteSessionsScroll: HorizontalScrollView
@@ -126,12 +144,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var remoteVolLabelTv: TextView
     private lateinit var remoteVolSlider: AppleCapsuleSliderView
     private lateinit var remoteMuteBtn: Button
+    private lateinit var audioOutputScroll: HorizontalScrollView
+    private lateinit var audioOutputRow: LinearLayout
     private lateinit var appVolContainer: LinearLayout
+    private val appMixerRows = linkedMapOf<Int, AppMixerRowHolder>()
+    private var lastVolCommitMs = 0L
+    private var lastVolumePct = 50
+    private var lastMuted = false
+    private var lastDynamicAccentColor = Color.parseColor("#38BDF8")
     private var selectedMediaSessionId: String = ""
     private var lastSessions: List<MediaSessionItem> = emptyList()
     private var lastAppVolumes: List<AppAudioSessionItem> = emptyList()
+    private var lastAudioOutputs: List<AudioOutputDeviceItem> = emptyList()
 
     // Trackpad Tab Views
+    private lateinit var tpSurface: FrameLayout
     private lateinit var tpScreenToggleBtn: Button
     private lateinit var tpQualityBtn: Button
     private lateinit var tpMonitorBtn: Button
@@ -315,7 +342,16 @@ class MainActivity : AppCompatActivity() {
         scrollBody.addView(settingsTab)
 
         mainScroll.addView(scrollBody)
-        rootFrame.addView(mainScroll, FrameLayout.LayoutParams(
+        swipeRefresh = SwipeRefreshLayout(this).apply {
+            setProgressBackgroundColorSchemeColor(Color.parseColor("#121214"))
+            setColorSchemeColors(Color.parseColor("#38BDF8"), Color.parseColor("#34D399"))
+            addView(mainScroll)
+            setOnRefreshListener {
+                HapticHelper.tap(this)
+                refreshAllDashboardData()
+            }
+        }
+        rootFrame.addView(swipeRefresh, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         ))
@@ -897,6 +933,10 @@ class MainActivity : AppCompatActivity() {
                 remoteVolLabelTv.text = "System Volume · $pct%"
             }
             onProgressCommit = { pct ->
+                lastVolCommitMs = SystemClock.elapsedRealtime()
+                lastVolumePct = pct
+                lastMuted = false
+                remoteVolLabelTv.text = "System Volume · $pct%"
                 sendRemote("volume", pct)
             }
         }
@@ -905,6 +945,48 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
         col.addView(volCard, marginBottom((12 * d).toInt()))
+
+        // PC Audio Output Switcher Card
+        val outCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.card_bg)
+            setPadding(pad, (14 * d).toInt(), pad, (14 * d).toInt())
+        }
+        val outHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val outTitle = TextView(this).apply {
+            text = "PC Audio Output"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+        }
+        val outRefBtn = Button(this).apply {
+            text = "Scan"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#38BDF8"))
+            setBackgroundResource(R.drawable.pill_chip)
+            setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            setOnClickListener {
+                HapticHelper.tap(it)
+                refreshAudioOutputs()
+            }
+        }
+        outHdr.addView(outTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        outHdr.addView(outRefBtn)
+        outCard.addView(outHdr, marginBottom((8 * d).toInt()))
+
+        audioOutputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        audioOutputScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(audioOutputRow)
+        }
+        outCard.addView(audioOutputScroll)
+        col.addView(outCard, marginBottom((12 * d).toInt()))
 
         // Per-App Volume Mixer Card (WASAPI)
         val appMixerCard = LinearLayout(this).apply {
@@ -960,14 +1042,18 @@ class MainActivity : AppCompatActivity() {
             textSize = 12.5f
             setTextColor(Color.WHITE)
             setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { sendRemote("lock") }
+            setOnClickListener {
+                confirmPowerAction("Lock Windows PC?", "Your PC screen will lock immediately.", "Lock", "lock")
+            }
         }
         val dispBtn = Button(this).apply {
             text = "Display Off"
             textSize = 12.5f
             setTextColor(Color.WHITE)
             setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { sendRemote("monitor_off") }
+            setOnClickListener {
+                confirmPowerAction("Turn Off PC Display?", "Moves monitor(s) into power-saving standby.", "Turn Off", "monitor_off")
+            }
         }
         val sleepBtn = Button(this).apply {
             text = "Sleep"
@@ -975,11 +1061,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#FCA5A5"))
             setBackgroundResource(R.drawable.btn_rose)
             setOnClickListener {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Sleep PC?")
-                    .setPositiveButton("Sleep") { _, _ -> sendRemote("sleep") }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                confirmPowerAction("Put PC to Sleep?", "Active remote streams will disconnect.", "Sleep", "sleep")
             }
         }
         pwrRow.addView(lockBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (8 * d).toInt() })
@@ -1077,7 +1159,7 @@ class MainActivity : AppCompatActivity() {
         col.addView(topBar, marginBottom((10 * d).toInt()))
 
         // Embedded Trackpad + Screen Surface + Cyan Drag-Lock Halo
-        val tpSurface = FrameLayout(this).apply {
+        tpSurface = FrameLayout(this).apply {
             setBackgroundResource(R.drawable.trackpad_surface)
             clipToOutline = true
         }
@@ -1606,12 +1688,88 @@ class MainActivity : AppCompatActivity() {
             }
             navTabs[i]?.setTextColor(Color.parseColor(if (i == idx) "#FFFFFF" else "#64748B"))
         }
+        if (::swipeRefresh.isInitialized) {
+            swipeRefresh.isEnabled = (idx == 0 || idx == 1)
+        }
         positionNavIndicator(idx, animate)
         if (idx == 1) {
             refreshRemoteStatus()
             refreshAppVolumes()
+            refreshAudioOutputs()
         }
         if (idx == 2) loadEmbeddedMonitors()
+    }
+
+    private fun hitTestView(view: View?, rawX: Float, rawY: Float): Boolean {
+        if (view == null || !view.isShown) return false
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        return rawX >= loc[0] && rawX <= loc[0] + view.width && rawY >= loc[1] && rawY <= loc[1] + view.height
+    }
+
+    private fun isTouchInsideSwipeExcludedControl(v: View, rawX: Float, rawY: Float): Boolean {
+        if (!v.isShown) return false
+        if (v === remoteVolSlider || v === tpSensSlider || v is AppleCapsuleSliderView || v is HorizontalScrollView) {
+            return hitTestView(v, rawX, rawY)
+        }
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                if (isTouchInsideSwipeExcludedControl(v.getChildAt(i), rawX, rawY)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val d = resources.displayMetrics.density
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val blocked = (activeTab == 2 && ::tpSurface.isInitialized && hitTestView(tpSurface, ev.rawX, ev.rawY)) ||
+                    (activeTab == 1 && ::remoteMediaContent.isInitialized && hitTestView(remoteMediaContent, ev.rawX, ev.rawY) && lastSessions.size > 1) ||
+                    isTouchInsideSwipeExcludedControl(window.decorView, ev.rawX, ev.rawY)
+                tabSwipeTracking = !blocked
+                tabSwipeDownX = ev.rawX
+                tabSwipeDownY = ev.rawY
+            }
+            MotionEvent.ACTION_UP -> {
+                if (tabSwipeTracking) {
+                    tabSwipeTracking = false
+                    val dx = ev.rawX - tabSwipeDownX
+                    val dy = ev.rawY - tabSwipeDownY
+                    if (abs(dx) > 72f * d && abs(dx) > abs(dy) * 1.55f) {
+                        val nextTab = (activeTab + if (dx < 0f) 1 else -1).coerceIn(0, 3)
+                        if (nextTab != activeTab) {
+                            HapticHelper.tap(navShell)
+                            selectTab(nextTab, animate = true)
+                            return true
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                tabSwipeTracking = false
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun refreshAllDashboardData() {
+        val cfg = Prefs.getPairedPc(this)
+        if (cfg == null) {
+            swipeRefresh.isRefreshing = false
+            return
+        }
+        pingNow(silent = true)
+        refreshRemoteStatus()
+        if (activeTab == 1) {
+            refreshAppVolumes()
+            refreshAudioOutputs()
+        }
+        mainHandler.postDelayed({
+            if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
+        }, 1200L)
     }
 
     override fun onStart() {
@@ -1907,19 +2065,41 @@ class MainActivity : AppCompatActivity() {
         val r = rgb.getOrElse(0) { 56 }.coerceIn(0, 255)
         val g = rgb.getOrElse(1) { 189 }.coerceIn(0, 255)
         val b = rgb.getOrElse(2) { 248 }.coerceIn(0, 255)
+        // Minimum luminance clamp so OLED foreground accents stay luminous on #000000
+        val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        val boost = if (luma < 115f) (135f / luma.coerceAtLeast(24f)).coerceAtMost(2.8f) else 1f
+        val ar = (r * boost + 24).roundToInt().coerceIn(85, 255)
+        val ag = (g * boost + 24).roundToInt().coerceIn(85, 255)
+        val ab = (b * boost + 24).roundToInt().coerceIn(85, 255)
+        lastDynamicAccentColor = Color.rgb(ar, ag, ab)
+
         if (::remoteGlowBanner.isInitialized) {
             remoteGlowBanner.background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(105, r, g, b), Color.TRANSPARENT),
+                intArrayOf(Color.argb(122, ar, ag, ab), Color.TRANSPARENT),
             )
         }
         if (::remoteVolSlider.isInitialized) {
-            remoteVolSlider.accentColor = Color.rgb(
-                (r + 90).coerceAtMost(255),
-                (g + 90).coerceAtMost(255),
-                (b + 90).coerceAtMost(255),
-            )
+            remoteVolSlider.accentColor = lastDynamicAccentColor
         }
+        if (::remoteHeaderSub.isInitialized) {
+            remoteHeaderSub.setTextColor(Color.rgb((ar + 40).coerceAtMost(255), (ag + 40).coerceAtMost(255), (ab + 40).coerceAtMost(255)))
+        }
+        for (row in appMixerRows.values) {
+            row.slider.accentColor = lastDynamicAccentColor
+        }
+    }
+
+    private fun confirmPowerAction(title: String, message: String, confirmLabel: String, action: String) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(confirmLabel) { _, _ ->
+                HapticHelper.tap(window.decorView)
+                sendRemote(action)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun pingNow(silent: Boolean = false) {
@@ -2352,6 +2532,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         applyVolumeUi(st.volumePct, st.muted)
                         refreshUi()
+                        if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
+                    }
+                }
+                .onFailure {
+                    runOnUiThread {
+                        if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
                     }
                 }
         }
@@ -2418,6 +2604,67 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshAudioOutputs() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.fetchAudioOutputs(this, cfg) }
+                .onSuccess { list ->
+                    runOnUiThread { renderAudioOutputs(list) }
+                }
+        }
+    }
+
+    private fun renderAudioOutputs(outputs: List<AudioOutputDeviceItem>) {
+        if (!::audioOutputRow.isInitialized) return
+        lastAudioOutputs = outputs
+        audioOutputRow.removeAllViews()
+        if (outputs.isEmpty()) {
+            audioOutputRow.addView(bodyLabel("No audio playback endpoints found."))
+            return
+        }
+        val d = resources.displayMetrics.density
+        val cfg = Prefs.getPairedPc(this) ?: return
+        for (dev in outputs) {
+            val btn = Button(this).apply {
+                text = if (dev.isDefault) "● ${dev.name}" else dev.name
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(if (dev.isDefault) Color.BLACK else Color.parseColor("#E2E8F0"))
+                setTypeface(null, if (dev.isDefault) Typeface.BOLD else Typeface.NORMAL)
+                background = GradientDrawable().apply {
+                    setColor(if (dev.isDefault) lastDynamicAccentColor else Color.parseColor("#1A1A1D"))
+                    cornerRadius = 14 * d
+                }
+                setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
+                setOnClickListener {
+                    HapticHelper.tap(it)
+                    val prev = lastAudioOutputs
+                    renderAudioOutputs(prev.map { x -> x.copy(isDefault = x.id == dev.id) })
+                    ioExec.execute {
+                        runCatching { HybridClient.setAudioOutput(cfg, dev.id) }
+                            .onSuccess {
+                                runOnUiThread {
+                                    Toast.makeText(this@MainActivity, "Output: ${dev.name} ✓", Toast.LENGTH_SHORT).show()
+                                }
+                                refreshAudioOutputs()
+                            }
+                            .onFailure { err ->
+                                runOnUiThread {
+                                    renderAudioOutputs(prev)
+                                    Toast.makeText(this@MainActivity, "Switch failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                    }
+                }
+            }
+            audioOutputRow.addView(btn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                (38 * d).toInt(),
+            ).apply { marginEnd = (8 * d).toInt() })
+        }
+    }
+
     private fun refreshAppVolumes() {
         val cfg = Prefs.getPairedPc(this) ?: return
         ioExec.execute {
@@ -2431,6 +2678,29 @@ class MainActivity : AppCompatActivity() {
     private fun renderAppVolumes(apps: List<AppAudioSessionItem>) {
         if (!::appVolContainer.isInitialized) return
         lastAppVolumes = apps
+        // Never tear down or snap sliders while user is actively dragging any slider
+        if (appMixerRows.values.any { it.slider.isDragging }) {
+            return
+        }
+        val nowMs = SystemClock.elapsedRealtime()
+        val samePids = apps.isNotEmpty() && apps.map { it.pid } == appMixerRows.keys.toList()
+        if (samePids) {
+            for (appItem in apps) {
+                val h = appMixerRows[appItem.pid] ?: continue
+                h.slider.accentColor = lastDynamicAccentColor
+                if (!h.slider.isDragging && (nowMs - h.lastCommitMs) >= 1000L) {
+                    h.slider.progress = appItem.volumePct
+                    h.muted = appItem.muted
+                    h.nameTv.text = if (appItem.muted) "${appItem.displayName} · Muted" else "${appItem.displayName} · ${appItem.volumePct}%"
+                    h.muteBtn.text = if (appItem.muted) "Unmute" else "Mute"
+                    h.muteBtn.setTextColor(Color.parseColor(if (appItem.muted) "#FCA5A5" else "#CBD5E1"))
+                    h.muteBtn.setBackgroundResource(if (appItem.muted) R.drawable.btn_rose else R.drawable.pill_chip)
+                }
+            }
+            return
+        }
+
+        appMixerRows.clear()
         appVolContainer.removeAllViews()
         if (apps.isEmpty()) {
             appVolContainer.addView(bodyLabel("No active Windows playback apps right now."))
@@ -2459,54 +2729,74 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            var curMuted = appItem.muted
+            lateinit var holder: AppMixerRowHolder
             val muteBtn = Button(this).apply {
-                text = if (curMuted) "Unmute" else "Mute"
+                text = if (appItem.muted) "Unmute" else "Mute"
                 textSize = 11f
-                setTextColor(Color.parseColor(if (curMuted) "#FCA5A5" else "#CBD5E1"))
-                setBackgroundResource(if (curMuted) R.drawable.btn_rose else R.drawable.pill_chip)
+                setTextColor(Color.parseColor(if (appItem.muted) "#FCA5A5" else "#CBD5E1"))
+                setBackgroundResource(if (appItem.muted) R.drawable.btn_rose else R.drawable.pill_chip)
                 setPadding((10 * d).toInt(), (3 * d).toInt(), (10 * d).toInt(), (3 * d).toInt())
-                setOnClickListener {
-                    HapticHelper.tap(it)
-                    val targetMute = !curMuted
-                    curMuted = targetMute
-                    text = if (targetMute) "Unmute" else "Mute"
-                    setTextColor(Color.parseColor(if (targetMute) "#FCA5A5" else "#CBD5E1"))
-                    setBackgroundResource(if (targetMute) R.drawable.btn_rose else R.drawable.pill_chip)
-                    ioExec.execute {
-                        runCatching { HybridClient.setAppVolume(cfg, appItem.pid, null, targetMute) }
-                            .onSuccess { (v, m) ->
-                                runOnUiThread {
-                                    nameTv.text = if (m) "${appItem.displayName} · Muted" else "${appItem.displayName} · $v%"
-                                }
-                            }
-                    }
-                }
             }
-            top.addView(nameTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            top.addView(muteBtn)
-
             val slider = AppleCapsuleSliderView(this).apply {
                 progress = appItem.volumePct
-                accentColor = Color.parseColor("#38BDF8")
-                onProgressLive = { pct ->
-                    nameTv.text = "${appItem.displayName} · $pct%"
-                }
-                onProgressCommit = { pct ->
-                    ioExec.execute {
-                        runCatching { HybridClient.setAppVolume(cfg, appItem.pid, pct, false) }
-                            .onSuccess { (v, m) ->
-                                runOnUiThread {
-                                    curMuted = m
-                                    nameTv.text = if (m) "${appItem.displayName} · Muted" else "${appItem.displayName} · $v%"
-                                    muteBtn.text = if (m) "Unmute" else "Mute"
-                                    muteBtn.setTextColor(Color.parseColor(if (m) "#FCA5A5" else "#CBD5E1"))
-                                    muteBtn.setBackgroundResource(if (m) R.drawable.btn_rose else R.drawable.pill_chip)
-                                }
+                accentColor = lastDynamicAccentColor
+            }
+            holder = AppMixerRowHolder(
+                pid = appItem.pid,
+                displayName = appItem.displayName,
+                nameTv = nameTv,
+                muteBtn = muteBtn,
+                slider = slider,
+                muted = appItem.muted,
+            )
+            appMixerRows[appItem.pid] = holder
+
+            muteBtn.setOnClickListener {
+                HapticHelper.tap(it)
+                val targetMute = !holder.muted
+                holder.muted = targetMute
+                holder.lastCommitMs = SystemClock.elapsedRealtime()
+                muteBtn.text = if (targetMute) "Unmute" else "Mute"
+                muteBtn.setTextColor(Color.parseColor(if (targetMute) "#FCA5A5" else "#CBD5E1"))
+                muteBtn.setBackgroundResource(if (targetMute) R.drawable.btn_rose else R.drawable.pill_chip)
+                nameTv.text = if (targetMute) "${appItem.displayName} · Muted" else "${appItem.displayName} · ${slider.progress}%"
+                ioExec.execute {
+                    runCatching { HybridClient.setAppVolume(cfg, appItem.pid, null, targetMute) }
+                        .onSuccess { (v, m) ->
+                            runOnUiThread {
+                                holder.muted = m
+                                holder.lastCommitMs = SystemClock.elapsedRealtime()
+                                if (!slider.isDragging) slider.progress = v
+                                nameTv.text = if (m) "${appItem.displayName} · Muted" else "${appItem.displayName} · $v%"
                             }
-                    }
+                        }
                 }
             }
+            slider.onProgressLive = { pct ->
+                nameTv.text = "${appItem.displayName} · $pct%"
+            }
+            slider.onProgressCommit = { pct ->
+                holder.lastCommitMs = SystemClock.elapsedRealtime()
+                holder.muted = false
+                nameTv.text = "${appItem.displayName} · $pct%"
+                ioExec.execute {
+                    runCatching { HybridClient.setAppVolume(cfg, appItem.pid, pct, false) }
+                        .onSuccess { (v, m) ->
+                            runOnUiThread {
+                                holder.muted = m
+                                holder.lastCommitMs = SystemClock.elapsedRealtime()
+                                if (!slider.isDragging) slider.progress = v
+                                nameTv.text = if (m) "${appItem.displayName} · Muted" else "${appItem.displayName} · $v%"
+                                muteBtn.text = if (m) "Unmute" else "Mute"
+                                muteBtn.setTextColor(Color.parseColor(if (m) "#FCA5A5" else "#CBD5E1"))
+                                muteBtn.setBackgroundResource(if (m) R.drawable.btn_rose else R.drawable.pill_chip)
+                            }
+                        }
+                }
+            }
+
+            top.addView(nameTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            top.addView(muteBtn)
             rowWrap.addView(top, marginBottom((4 * d).toInt()))
             rowWrap.addView(slider)
             appVolContainer.addView(rowWrap, marginBottom((8 * d).toInt()))
@@ -2541,7 +2831,7 @@ class MainActivity : AppCompatActivity() {
                     cornerRadius = 14 * d
                     setStroke(
                         (1.2f * d).toInt().coerceAtLeast(1),
-                        Color.parseColor(if (selected) "#38BDF8" else "#27272A"),
+                        if (selected) lastDynamicAccentColor else Color.parseColor("#27272A"),
                     )
                 }
                 setOnClickListener {
@@ -2686,9 +2976,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyVolumeUi(volPct: Int, muted: Boolean) {
-        remoteVolSlider.progress = volPct.coerceIn(0, 100)
-        remoteVolLabelTv.text = if (muted) "System Volume · Muted" else "System Volume · ${volPct}%"
+    private fun applyVolumeUi(volPct: Int, muted: Boolean, fromCommit: Boolean = false) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (::remoteVolSlider.isInitialized) {
+            if (remoteVolSlider.isDragging) return
+            if (!fromCommit && (nowMs - lastVolCommitMs) < 1000L) return
+            remoteVolSlider.progress = volPct.coerceIn(0, 100)
+        }
+        lastVolumePct = volPct.coerceIn(0, 100)
+        lastMuted = muted
+        remoteVolLabelTv.text = if (muted) "System Volume · Muted" else "System Volume · ${lastVolumePct}%"
         if (muted) {
             remoteMuteBtn.text = "Muted"
             remoteMuteBtn.setTextColor(Color.parseColor("#FCA5A5"))
@@ -2708,13 +3005,15 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { res ->
                     runOnUiThread {
                         if (res.volumePct != null && res.muted != null) {
-                            applyVolumeUi(res.volumePct, res.muted)
+                            lastVolCommitMs = SystemClock.elapsedRealtime()
+                            applyVolumeUi(res.volumePct, res.muted, fromCommit = true)
                         }
                     }
                     when (action) {
                         "lock" -> runOnUiThread { Toast.makeText(this, "PC Locked ✓", Toast.LENGTH_SHORT).show() }
                         "sleep" -> runOnUiThread { Toast.makeText(this, "Sleep sent ✓", Toast.LENGTH_SHORT).show() }
                         "monitor_off" -> runOnUiThread { Toast.makeText(this, "Display off ✓", Toast.LENGTH_SHORT).show() }
+                        "volume", "mute" -> {}
                         else -> {
                             Thread.sleep(90L)
                             refreshRemoteStatus()

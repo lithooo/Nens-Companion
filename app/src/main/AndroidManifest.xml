@@ -64,6 +64,7 @@
 
         <activity
             android:name=".TrackpadActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false"
             android:theme="@style/Theme.MyNotch"
             android:windowSoftInputMode="adjustResize" />

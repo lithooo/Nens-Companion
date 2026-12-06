@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,6 +50,7 @@ class PcFilesActivity : AppCompatActivity() {
     private val sortBtns = mutableMapOf<String, Button>()
     private lateinit var pathBannerTv: TextView
     private lateinit var upBtn: Button
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var listContainer: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -212,7 +214,16 @@ class PcFilesActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
         scroll.addView(listContainer)
-        rootCol.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        swipeRefresh = SwipeRefreshLayout(this).apply {
+            setProgressBackgroundColorSchemeColor(Color.parseColor("#121214"))
+            setColorSchemeColors(Color.parseColor("#38BDF8"), Color.parseColor("#34D399"))
+            addView(scroll)
+            setOnRefreshListener {
+                HapticHelper.tap(this)
+                loadDirectory()
+            }
+        }
+        rootCol.addView(swipeRefresh, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(rootCol)
         NetworkHelper.applySafeInsets(this, rootCol)
@@ -291,6 +302,7 @@ class PcFilesActivity : AppCompatActivity() {
             runCatching { HybridClient.listPcFiles(this, cfg, currentRoot, currentPath) }
                 .onSuccess { (entries, route) ->
                     runOnUiThread {
+                        swipeRefresh.isRefreshing = false
                         currentEntries = entries
                         lastRoute = route
                         renderEntries(route)
@@ -298,6 +310,7 @@ class PcFilesActivity : AppCompatActivity() {
                 }
                 .onFailure { err ->
                     runOnUiThread {
+                        swipeRefresh.isRefreshing = false
                         listContainer.removeAllViews()
                         listContainer.addView(TextView(this).apply {
                             text = "Failed: ${err.message}"
@@ -384,7 +397,15 @@ class PcFilesActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
             }
+            val shimmerView = OledShimmerView(this, 12f).apply {
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
             thumbWrap.addView(badge)
+            thumbWrap.addView(shimmerView)
             thumbWrap.addView(thumbImg)
 
             if (!item.isDir && cfg != null) {
@@ -394,14 +415,19 @@ class PcFilesActivity : AppCompatActivity() {
                     thumbImg.setImageBitmap(cached)
                     thumbImg.visibility = View.VISIBLE
                     badge.visibility = View.GONE
+                    shimmerView.visibility = View.GONE
                 } else {
+                    shimmerView.visibility = View.VISIBLE
                     thumbImg.tag = cacheKey
                     thumbExec.execute {
                         val bmp = HybridClient.fetchPcFileThumb(this, cfg, currentRoot, item.relPath, 160)
                         if (bmp != null) {
                             thumbCache.put(cacheKey, bmp)
-                            runOnUiThread {
-                                if (renderGen == myGen && thumbImg.tag == cacheKey) {
+                        }
+                        runOnUiThread {
+                            if (renderGen == myGen && thumbImg.tag == cacheKey) {
+                                shimmerView.visibility = View.GONE
+                                if (bmp != null) {
                                     thumbImg.setImageBitmap(bmp)
                                     thumbImg.visibility = View.VISIBLE
                                     badge.visibility = View.GONE
