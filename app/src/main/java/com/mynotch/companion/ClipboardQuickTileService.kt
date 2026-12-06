@@ -1,5 +1,6 @@
 package com.mynotch.companion
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -20,6 +21,7 @@ class ClipboardQuickTileService : TileService() {
         }
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         val intent = Intent(this, ClipboardPushActivity::class.java).apply {

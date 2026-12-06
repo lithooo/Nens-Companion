@@ -730,7 +730,7 @@ object HybridClient {
                     else -> 0
                 }
             }
-            val hdr = hdrBuf.toString(Charsets.UTF_8)
+            val hdr = String(hdrBuf.toByteArray(), Charsets.UTF_8)
             var cl = 0
             for (l in hdr.lines()) {
                 val idx = l.indexOf(':')
