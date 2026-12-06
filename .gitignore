@@ -1,0 +1,34 @@
+# Android / Gradle Build Outputs & Local Config
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+.idea/
+**/build/
+build/
+app/build/
+captures/
+local.properties
+**/local.properties
+
+# Keystores & Signed Artifacts
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+*.p12
+
+# Verification, Logs & Scratch Files
+verify*
+test_*
+**/verify*
+**/test_*
+*.log
+*.log.*
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+desktop.ini
