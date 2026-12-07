@@ -76,10 +76,14 @@ class MyNotchReceiverService : Service() {
 
         fun start(ctx: Context) {
             val intent = Intent(ctx, MyNotchReceiverService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(intent)
-            } else {
-                ctx.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ctx.startForegroundService(intent)
+                } else {
+                    ctx.startService(intent)
+                }
+            }.onFailure { err ->
+                android.util.Log.w("MyNotchReceiverSvc", "Deferred foreground start from background: ${err.message}")
             }
         }
 
@@ -772,6 +776,7 @@ class MyNotchReceiverService : Service() {
                     tailscaleIp = o?.optString("tailscale_ip", ""),
                     tunnelUrl = o?.optString("tunnel_url", ""),
                     port = o?.optInt("port", 0),
+                    pcMac = o?.optString("pc_mac", ""),
                 )
                 Prefs.setLastRouteStatus(this, "Connected · Updated ($routeLabel)")
                 sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))

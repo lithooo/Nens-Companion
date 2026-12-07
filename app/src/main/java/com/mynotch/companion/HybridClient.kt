@@ -51,6 +51,7 @@ data class DiscoveredPc(
     val tailscaleIp: String,
     val port: Int,
     val tunnelUrl: String,
+    val pcMac: String = "",
 )
 
 data class RemotePcStatus(
@@ -70,6 +71,8 @@ data class RemotePcStatus(
     val batteryCharging: Boolean = false,
     val hasBattery: Boolean = false,
     val focusDnd: Boolean = false,
+    val brightnessPct: Int? = null,
+    val pcMac: String = "",
 )
 
 data class PcFileEntry(
@@ -85,6 +88,7 @@ data class RemoteActionResult(
     val route: String,
     val volumePct: Int? = null,
     val muted: Boolean? = null,
+    val brightnessPct: Int? = null,
 )
 
 data class MonitorInfo(
@@ -181,6 +185,7 @@ object HybridClient {
                 tailscaleIp = o.optString("tailscale_ip", ""),
                 port = o.optInt("port", port).coerceIn(1024, 65535),
                 tunnelUrl = o.optString("tunnel_url", "").trim(),
+                pcMac = WakeOnLanHelper.normalizeMac(o.optString("pc_mac", "")) ?: "",
             )
         } catch (_: Throwable) {
             null
@@ -256,6 +261,7 @@ object HybridClient {
                         lanIp = found.lanIp,
                         tailscaleIp = found.tailscaleIp,
                         tunnelUrl = found.tunnelUrl,
+                        pcMac = found.pcMac,
                     )
                 }
                 val sock = Socket()
@@ -320,6 +326,7 @@ object HybridClient {
             error("PC rejected $path: HTTP $status")
         }
         val respBody = respBytes.toString(Charsets.UTF_8)
+        Prefs.recordPcSeenNow(ctx)
         runCatching {
             val o = JSONObject(respBody)
             Prefs.updatePcNetworkMetadata(
@@ -328,6 +335,7 @@ object HybridClient {
                 lanIp = o.optString("lan_ip", ""),
                 tailscaleIp = o.optString("tailscale_ip", ""),
                 tunnelUrl = o.optString("tunnel_url", ""),
+                pcMac = o.optString("pc_mac", ""),
             )
         }
         val label = "Connected · $epRoute"
@@ -816,6 +824,8 @@ object HybridClient {
         val lanIp = o.optString("lan_ip", "").trim()
         val tailscaleIp = o.optString("tailscale_ip", "").trim()
         val port = o.optInt("port", 0)
+        val pcMac = WakeOnLanHelper.normalizeMac(o.optString("pc_mac", "")) ?: ""
+        Prefs.recordPcSeenNow(ctx)
         Prefs.updatePcNetworkMetadata(
             ctx,
             pcName = pcName,
@@ -823,6 +833,7 @@ object HybridClient {
             tailscaleIp = tailscaleIp,
             tunnelUrl = tunnelUrl,
             port = port,
+            pcMac = pcMac,
         )
         val arr = o.optJSONArray("ambient_rgb")
         val rgb = if (arr != null && arr.length() >= 3) {
@@ -854,6 +865,9 @@ object HybridClient {
         }
         val focusDnd = o.optBoolean("focus_dnd", false)
         MyNotchReceiverService.pcFocusDndActive = focusDnd
+        val brightnessPct = if (o.has("brightness_pct") && !o.isNull("brightness_pct")) {
+            o.optInt("brightness_pct", -1).takeIf { it in 0..100 }
+        } else null
         return RemotePcStatus(
             pcName = pcName,
             trackTitle = o.optString("track_title", ""),
@@ -871,6 +885,8 @@ object HybridClient {
             batteryCharging = o.optBoolean("battery_charging", false),
             hasBattery = o.optBoolean("has_battery", false),
             focusDnd = focusDnd,
+            brightnessPct = brightnessPct,
+            pcMac = pcMac,
         )
     }
 
@@ -1031,7 +1047,32 @@ object HybridClient {
         val mutedVal = if (r != null && r.has("muted") && !r.isNull("muted")) {
             r.optBoolean("muted")
         } else null
-        return RemoteActionResult(route = route, volumePct = vPct, muted = mutedVal)
+        val brVal = if (r != null && r.has("brightness_pct") && !r.isNull("brightness_pct")) {
+            r.optInt("brightness_pct", -1).takeIf { it in 0..100 }
+        } else null
+        return RemoteActionResult(route = route, volumePct = vPct, muted = mutedVal, brightnessPct = brVal)
+    }
+
+    fun setBrightness(cfg: PairedPcConfig, pct: Int, ctx: Context? = null): RemoteActionResult {
+        val clamped = pct.coerceIn(0, 100)
+        val payload = JSONObject()
+            .put("action", "brightness")
+            .put("brightness", clamped)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(
+            cfg = cfg,
+            method = "POST",
+            pathAndQuery = "/remote/brightness",
+            contentType = "application/json",
+            body = payload,
+            ctx = ctx,
+        )
+        val r = runCatching { JSONObject(respBody) }.getOrNull()
+        val brVal = if (r != null && r.has("brightness_pct") && !r.isNull("brightness_pct")) {
+            r.optInt("brightness_pct", clamped).coerceIn(0, 100)
+        } else clamped
+        return RemoteActionResult(route = route, brightnessPct = brVal)
     }
 
     fun fetchPcScreenshot(

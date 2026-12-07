@@ -2,9 +2,9 @@
 
 # Nens Companion
 
-**Pure OLED Android Companion (`v3.1.0` / `v0.75-alpha`) for [Nens on Windows](https://github.com/lithooo/Nens).**
+**Pure OLED Android Companion (`v3.1.0` / `v0.76-alpha`) for [Nens on Windows](https://github.com/lithooo/Nens).**
 
-[![Release](https://img.shields.io/badge/Release-Alpha%20v0.75-34D399?style=for-the-badge)](https://github.com/lithooo/Nens-Companion/releases)
+[![Release](https://img.shields.io/badge/Release-Alpha%20v0.76-34D399?style=for-the-badge)](https://github.com/lithooo/Nens-Companion/releases)
 [![CI](https://github.com/lithooo/Nens-Companion/actions/workflows/ci.yml/badge.svg)](https://github.com/lithooo/Nens-Companion/actions/workflows/ci.yml)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(SDK%2026--36)-34D399?style=for-the-badge&logo=android)](https://github.com/lithooo/Nens-Companion/releases)
 [![Kotlin](https://img.shields.io/badge/Built%20With-Native%20Kotlin-A855F7?style=for-the-badge&logo=kotlin)](#build-from-source)
@@ -23,7 +23,9 @@
 
 ---
 
-## Flagship Features (`v3.1.0` / `v0.75-alpha`)
+## Flagship Features (`v3.1.0` / `v0.76-alpha`)
+
+- **Modular Tab Architecture, Remote Brightness, PC Shutdown/Restart, Wake-on-LAN & Smart Offline UI**: Cleanly organized into `HomeTabController`, `RemoteTabController`, `TrackpadTabController`, and `SettingsLabTabController`, plus an amber Screen Brightness `AppleCapsuleSliderView`, double-confirmation `#F43F5E` **Restart** & **Shutdown** controls, IEEE 802.3 **Wake-on-LAN** Magic Packet broadcasting (`WakeOnLanHelper` across LAN subnet broadcasts + `255.255.255.255` ports `9` & `7`), and a Smart OLED Offline card (`Wake PC (Start)`, relative last-seen timestamp, and 2s/30s auto-reconnect polling).
 
 - **Bento Grid `Home` Tab, Pull-to-Refresh & Swipe Tabs**: Pure `#000000` OLED Hero Connection & PC Battery card, Live Mini Media card, 2-column Bento quick actions, real local thumbnails in **Recent Transfers**, OLED `SwipeRefreshLayout` pull-to-refresh on `Home` & `Remote`, horizontal swipe navigation between tabs, and a spring-animated (`OvershootInterpolator`) floating bottom nav capsule.
 - **Lockscreen PC Media Controller + Real Album Art**: `MediaSession` + `Notification.MediaStyle` synced with active PC playback for Play/Pause/Next/Prev from your Android lockscreen and Bluetooth headsets, plus `68dp` squircle album art (`GET /remote/album-art`), enhanced Dynamic Album Tint luminance clamping, and a horizontal swipeable session pager in `Remote`.

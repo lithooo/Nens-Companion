@@ -269,6 +269,7 @@ class QrScanActivity : AppCompatActivity() {
                 token = token,
                 localListenPort = 47821,
                 pcTunnelUrl = o.optString("tunnel_url", "").trim(),
+                pcMac = WakeOnLanHelper.normalizeMac(o.optString("pc_mac", "")) ?: "",
             )
         }.getOrNull()
 

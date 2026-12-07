@@ -13,6 +13,7 @@ data class PairedPcConfig(
     val token: String,
     val localListenPort: Int = 47821,
     val pcTunnelUrl: String = "",
+    val pcMac: String = "",
 )
 
 data class TransferRecord(
@@ -44,9 +45,11 @@ object Prefs {
     private const val KEY_AUTO_SCREENSHOT_SYNC = "auto_screenshot_sync_enabled"
     private const val KEY_LAST_SCREENSHOT_ID = "last_synced_screenshot_id"
     private const val KEY_PC_BATTERY_ALERTS = "pc_battery_alerts_enabled"
+    private const val KEY_LAST_SEEN_PC_MS = "last_seen_pc_epoch_ms"
 
     @SuppressLint("ApplySharedPref")
     fun savePairedPc(ctx: Context, cfg: PairedPcConfig) {
+        val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
         val obj = JSONObject()
             .put("pc_name", cfg.pcName)
             .put("lan_ip", cfg.pcLanIp)
@@ -55,6 +58,7 @@ object Prefs {
             .put("token", cfg.token)
             .put("local_listen_port", cfg.localListenPort)
             .put("tunnel_url", cfg.pcTunnelUrl)
+            .put("pc_mac", normMac)
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PC_JSON, obj.toString())
@@ -76,6 +80,7 @@ object Prefs {
                 token = tok,
                 localListenPort = o.optInt("local_listen_port", 47821).coerceIn(1024, 65535),
                 pcTunnelUrl = o.optString("tunnel_url", ""),
+                pcMac = WakeOnLanHelper.normalizeMac(o.optString("pc_mac", "")) ?: "",
             )
         }.getOrNull()
     }
@@ -273,6 +278,7 @@ object Prefs {
         tailscaleIp: String? = null,
         tunnelUrl: String? = null,
         port: Int? = null,
+        pcMac: String? = null,
     ): PairedPcConfig? {
         val cur = getPairedPc(ctx) ?: return null
         val nextName = pcName?.trim()?.takeIf { it.isNotEmpty() } ?: cur.pcName
@@ -280,17 +286,42 @@ object Prefs {
         val nextTs = tailscaleIp?.trim()?.takeIf { it.isNotEmpty() } ?: cur.pcTailscaleIp
         val nextTun = tunnelUrl?.trim()?.takeIf { it.startsWith("https://") } ?: cur.pcTunnelUrl
         val nextPort = port?.takeIf { it in 1024..65535 } ?: cur.pcPort
+        val nextMac = WakeOnLanHelper.normalizeMac(pcMac) ?: cur.pcMac
         val updated = cur.copy(
             pcName = nextName,
             pcLanIp = nextLan,
             pcTailscaleIp = nextTs,
             pcTunnelUrl = nextTun,
             pcPort = nextPort,
+            pcMac = nextMac,
         )
         if (updated != cur) {
             savePairedPc(ctx, updated)
         }
         return updated
+    }
+
+    fun recordPcSeenNow(ctx: Context) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_SEEN_PC_MS, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getLastSeenPcMs(ctx: Context): Long =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_SEEN_PC_MS, 0L)
+
+    fun formatRelativeLastSeen(ctx: Context): String {
+        val lastMs = getLastSeenPcMs(ctx)
+        if (lastMs <= 0L) return "Never connected"
+        val elapsedSec = ((System.currentTimeMillis() - lastMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            elapsedSec < 45L -> "Just now"
+            elapsedSec < 3600L -> "${(elapsedSec / 60L).coerceAtLeast(1L)}m ago"
+            elapsedSec < 86_400L -> "${elapsedSec / 3600L}h ago"
+            else -> "${elapsedSec / 86_400L}d ago"
+        }
     }
 
     fun getTrackpadSensitivity(ctx: Context): Float =
