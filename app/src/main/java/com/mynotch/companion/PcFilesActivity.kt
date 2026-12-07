@@ -65,6 +65,8 @@ import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.NensShimmerBox
 import com.mynotch.companion.ui.theme.NensColors
+import androidx.compose.ui.res.stringResource
+import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
 import java.text.SimpleDateFormat
@@ -282,7 +284,7 @@ private fun PcFilesComposeScreen(
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "${state.pcName} Files",
+                        text = "${state.pcName} · ${stringResource(R.string.activity_pc_files)}",
                         color = NensColors.TextPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,

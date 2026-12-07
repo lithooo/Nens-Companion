@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +65,7 @@ import com.mynotch.companion.HapticHelper
 import com.mynotch.companion.HybridClient
 import com.mynotch.companion.NetworkHelper
 import com.mynotch.companion.Prefs
+import com.mynotch.companion.R
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
@@ -189,7 +191,7 @@ fun TrackpadScreen(
         ) {
             Column {
                 Text(
-                    text = "Trackpad",
+                    text = stringResource(R.string.trackpad_title),
                     color = NensColors.TextPrimary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
@@ -219,7 +221,7 @@ fun TrackpadScreen(
             ) {
                 Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Full", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.trackpad_fullscreen), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 

@@ -25,6 +25,8 @@ data class ParsedEncHeaders(
  */
 object CryptoHelper {
     const val REPLAY_WINDOW_SECS = 30L
+    const val STREAM_ENC_HEADER_VALUE = "aes256gcm-chunked"
+    private const val CHUNKED_STREAM_MAX_FRAME_BYTES = 512 * 1024
     private const val REPLAY_TTL_MS = 60_000L
     private const val REPLAY_MAX_ENTRIES = 2048
 
@@ -163,6 +165,125 @@ object CryptoHelper {
     fun clearReplayCache() {
         synchronized(replayCache) {
             replayCache.clear()
+        }
+    }
+
+    fun headerHasChunkedStreamEnc(headerBlock: String): Boolean {
+        for (line in headerBlock.lines()) {
+            val idx = line.indexOf(':')
+            if (idx <= 0) continue
+            val k = line.substring(0, idx).trim()
+            val v = line.substring(idx + 1).trim()
+            if (k.equals("x-nens-stream-enc", ignoreCase = true) &&
+                v.equals(STREAM_ENC_HEADER_VALUE, ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun writeChunkedFrame(
+        os: java.io.OutputStream,
+        key32: ByteArray,
+        data: ByteArray,
+        offset: Int = 0,
+        len: Int = data.size,
+    ) {
+        if (len <= 0) return
+        val plain = if (offset == 0 && len == data.size) data else data.copyOfRange(offset, offset + len)
+        val (nonce, ct) = encrypt(key32, plain)
+        val frameLen = 12 + ct.size
+        val hdr = byteArrayOf(
+            ((frameLen ushr 24) and 0xFF).toByte(),
+            ((frameLen ushr 16) and 0xFF).toByte(),
+            ((frameLen ushr 8) and 0xFF).toByte(),
+            (frameLen and 0xFF).toByte(),
+        )
+        os.write(hdr)
+        os.write(nonce)
+        os.write(ct)
+    }
+
+    fun writeChunkedEof(os: java.io.OutputStream) {
+        os.write(byteArrayOf(0, 0, 0, 0))
+        os.flush()
+    }
+
+    fun readChunkedFrame(inp: java.io.InputStream, key32: ByteArray): ByteArray? {
+        val lenBuf = ByteArray(4)
+        val first = inp.read()
+        if (first < 0) return null
+        lenBuf[0] = first.toByte()
+        var off = 1
+        while (off < 4) {
+            val n = inp.read(lenBuf, off, 4 - off)
+            if (n <= 0) throw java.io.EOFException("Truncated chunked frame length")
+            off += n
+        }
+        val frameLen = ((lenBuf[0].toInt() and 0xFF) shl 24) or
+            ((lenBuf[1].toInt() and 0xFF) shl 16) or
+            ((lenBuf[2].toInt() and 0xFF) shl 8) or
+            (lenBuf[3].toInt() and 0xFF)
+        if (frameLen == 0) return null
+        if (frameLen < 28 || frameLen > CHUNKED_STREAM_MAX_FRAME_BYTES) {
+            throw java.io.IOException("Invalid chunked stream frame length: $frameLen")
+        }
+        val frame = ByteArray(frameLen)
+        off = 0
+        while (off < frameLen) {
+            val n = inp.read(frame, off, frameLen - off)
+            if (n <= 0) throw java.io.EOFException("Truncated chunked stream frame")
+            off += n
+        }
+        val nonce = frame.copyOfRange(0, 12)
+        val ctTag = frame.copyOfRange(12, frameLen)
+        return decrypt(key32, nonce, ctTag)
+    }
+
+    class ChunkedAesGcmInputStream(
+        private val inp: java.io.InputStream,
+        private val key32: ByteArray,
+    ) : java.io.InputStream() {
+        private var cur: ByteArray? = null
+        private var pos: Int = 0
+        private var eof: Boolean = false
+
+        private fun ensureChunk(): Boolean {
+            if (eof) return false
+            while (cur == null || pos >= cur!!.size) {
+                val next = readChunkedFrame(inp, key32)
+                if (next == null) {
+                    eof = true
+                    cur = null
+                    return false
+                }
+                if (next.isNotEmpty()) {
+                    cur = next
+                    pos = 0
+                    return true
+                }
+            }
+            return true
+        }
+
+        override fun read(): Int {
+            if (!ensureChunk()) return -1
+            return cur!![pos++].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len <= 0) return 0
+            if (!ensureChunk()) return -1
+            val buf = cur!!
+            val n = minOf(len, buf.size - pos)
+            System.arraycopy(buf, pos, b, off, n)
+            pos += n
+            return n
+        }
+
+        override fun close() {
+            runCatching { inp.close() }
         }
     }
 }

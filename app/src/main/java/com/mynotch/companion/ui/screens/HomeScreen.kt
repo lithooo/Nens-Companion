@@ -26,14 +26,18 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.SkipNext
@@ -42,9 +46,13 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -61,12 +69,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.mynotch.companion.NetworkHelper
+import com.mynotch.companion.PairedPcConfig
+import com.mynotch.companion.QueuedTransferItem
+import com.mynotch.companion.QueuedTransferStatus
+import com.mynotch.companion.R
 import com.mynotch.companion.TransferRecord
 import com.mynotch.companion.ui.components.NensBentoButton
 import com.mynotch.companion.ui.components.NensCard
@@ -85,6 +98,7 @@ fun HomeScreen(
     state: NensUiState,
     onRefresh: () -> Unit,
     onScanQr: () -> Unit,
+    onSwitchPc: (PairedPcConfig) -> Unit,
     onPing: () -> Unit,
     onOpenRemoteTab: () -> Unit,
     onMediaAction: (String) -> Unit,
@@ -100,6 +114,9 @@ fun HomeScreen(
     onOpenTrackpadActivity: () -> Unit,
     onOpenTransfer: (TransferRecord) -> Unit,
     loadTransferThumb: suspend (TransferRecord) -> Bitmap?,
+    onCancelQueuedTransfer: (String) -> Unit,
+    onRetryQueuedTransfer: (String) -> Unit,
+    onClearFinishedTransfers: () -> Unit,
     onSaveScreenshot: (Bitmap, String) -> Unit,
     onShareScreenshot: (Bitmap) -> Unit,
     onDismissScreenshot: () -> Unit,
@@ -136,13 +153,89 @@ fun HomeScreen(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.5).sp,
                         )
-                        Text(
-                            text = cfg?.pcName ?: "Not paired with a Windows PC",
-                            color = NensColors.TextSecondary,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (paired) {
+                            var showPcMenu by remember { mutableStateOf(false) }
+                            Box {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(NensColors.CardSurfaceHi)
+                                        .clickable { showPcMenu = true }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = cfg?.pcName ?: "PC",
+                                        color = NensColors.AccentCyan,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = "Switch PC",
+                                        tint = NensColors.AccentCyan,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showPcMenu,
+                                    onDismissRequest = { showPcMenu = false },
+                                    containerColor = NensColors.CardSurfaceHi,
+                                ) {
+                                    state.pairedPcs.forEach { pc ->
+                                        val isCur = pc.token == cfg?.token
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = pc.pcName,
+                                                    color = if (isCur) NensColors.AccentCyan else NensColors.TextPrimary,
+                                                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            },
+                                            trailingIcon = if (isCur) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = NensColors.AccentCyan,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                showPcMenu = false
+                                                onSwitchPc(pc)
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(color = NensColors.HairlineRim)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "+ Pair Another PC",
+                                                color = NensColors.AccentEmerald,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        onClick = {
+                                            showPcMenu = false
+                                            onScanQr()
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Not paired with a Windows PC",
+                                color = NensColors.TextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NensStatusPill(
@@ -203,7 +296,7 @@ fun HomeScreen(
                         ) {
                             Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Scan QR to Pair", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.home_scan_qr_pair), fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -422,7 +515,7 @@ fun HomeScreen(
 
             item {
                 Text(
-                    text = "Quick Tools",
+                    text = stringResource(R.string.home_quick_actions),
                     color = NensColors.TextSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -434,8 +527,8 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
-                            title = "PC Files",
-                            subtitle = "Thumbs & Search",
+                            title = stringResource(R.string.action_pc_files),
+                            subtitle = stringResource(R.string.action_pc_files_sub),
                             icon = Icons.Rounded.FolderOpen,
                             accent = NensColors.AccentCyan,
                             enabled = paired,
@@ -443,8 +536,8 @@ fun HomeScreen(
                             onClick = onOpenPcFiles,
                         )
                         NensBentoButton(
-                            title = "PC Clipboard",
-                            subtitle = "Last 15 items",
+                            title = stringResource(R.string.action_clipboard),
+                            subtitle = stringResource(R.string.action_clipboard_sub),
                             icon = Icons.Rounded.ContentPaste,
                             accent = NensColors.AccentEmerald,
                             enabled = paired,
@@ -454,8 +547,8 @@ fun HomeScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
-                            title = "Focus Mixer",
-                            subtitle = "Timer & 9 sounds",
+                            title = stringResource(R.string.action_focus_mixer),
+                            subtitle = stringResource(R.string.action_focus_mixer_sub),
                             icon = Icons.Rounded.SelfImprovement,
                             accent = NensColors.AccentViolet,
                             enabled = paired,
@@ -463,8 +556,8 @@ fun HomeScreen(
                             onClick = onOpenFocusMixer,
                         )
                         NensBentoButton(
-                            title = "Scan Doc -> PDF",
-                            subtitle = "Multi-page A4",
+                            title = stringResource(R.string.action_scan_doc),
+                            subtitle = stringResource(R.string.action_scan_doc_sub),
                             icon = Icons.Rounded.DocumentScanner,
                             accent = NensColors.AccentAmber,
                             enabled = paired,
@@ -474,8 +567,8 @@ fun HomeScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
-                            title = "Wireless Cam",
-                            subtitle = "Stream to Mirror",
+                            title = stringResource(R.string.action_webcam),
+                            subtitle = stringResource(R.string.action_webcam_sub),
                             icon = Icons.Rounded.Videocam,
                             accent = NensColors.AccentCyan,
                             enabled = paired,
@@ -483,8 +576,8 @@ fun HomeScreen(
                             onClick = onOpenWebcam,
                         )
                         NensBentoButton(
-                            title = "Voice Memo",
-                            subtitle = "Audio -> Shelf",
+                            title = stringResource(R.string.action_voice_memo),
+                            subtitle = stringResource(R.string.action_voice_memo_sub),
                             icon = Icons.Rounded.Mic,
                             accent = NensColors.AccentRose,
                             enabled = paired,
@@ -494,8 +587,8 @@ fun HomeScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
-                            title = "Quick Screenshot",
-                            subtitle = "Full-res PC grab",
+                            title = stringResource(R.string.action_screenshot),
+                            subtitle = stringResource(R.string.action_screenshot_sub),
                             icon = Icons.Rounded.ScreenshotMonitor,
                             accent = NensColors.AccentEmerald,
                             enabled = paired,
@@ -503,8 +596,8 @@ fun HomeScreen(
                             onClick = onQuickScreenshot,
                         )
                         NensBentoButton(
-                            title = "Send Files",
-                            subtitle = "Pick to PC",
+                            title = stringResource(R.string.action_send_files),
+                            subtitle = stringResource(R.string.action_send_files_sub),
                             icon = Icons.Rounded.UploadFile,
                             accent = NensColors.AccentCyan,
                             enabled = paired,
@@ -514,8 +607,8 @@ fun HomeScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
-                            title = "Push Clipboard",
-                            subtitle = "Phone -> PC",
+                            title = stringResource(R.string.action_push_clip),
+                            subtitle = stringResource(R.string.action_push_clip_sub),
                             icon = Icons.Rounded.ContentCopy,
                             accent = NensColors.AccentAmber,
                             enabled = paired,
@@ -523,8 +616,8 @@ fun HomeScreen(
                             onClick = onPushClipboard,
                         )
                         NensBentoButton(
-                            title = "Live Screen & Pad",
-                            subtitle = "Fullscreen control",
+                            title = stringResource(R.string.action_live_pad),
+                            subtitle = stringResource(R.string.action_live_pad_sub),
                             icon = Icons.Rounded.TouchApp,
                             accent = NensColors.AccentViolet,
                             enabled = paired,
@@ -532,6 +625,48 @@ fun HomeScreen(
                             onClick = onOpenTrackpadActivity,
                         )
                     }
+                }
+            }
+
+            if (state.transferQueue.isNotEmpty()) {
+                val hasFinished = state.transferQueue.any {
+                    it.status == QueuedTransferStatus.COMPLETED ||
+                        it.status == QueuedTransferStatus.CANCELLED ||
+                        it.status == QueuedTransferStatus.FAILED
+                }
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Transfer Queue",
+                            color = NensColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (hasFinished) {
+                            NensPillChip(
+                                label = stringResource(R.string.home_clear),
+                                selected = false,
+                                accent = NensColors.TextSecondary,
+                                onClick = onClearFinishedTransfers,
+                            )
+                        }
+                    }
+                }
+                items(
+                    items = state.transferQueue,
+                    key = { "q_${it.id}" },
+                ) { qItem ->
+                    TransferQueueRow(
+                        item = qItem,
+                        onCancel = { onCancelQueuedTransfer(qItem.id) },
+                        onRetry = { onRetryQueuedTransfer(qItem.id) },
+                    )
                 }
             }
 
@@ -617,7 +752,7 @@ fun HomeScreen(
                             contentColor = NensColors.OledBlack,
                         ),
                     ) {
-                        Text("Save", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.home_save), fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = { onShareScreenshot(bmp) },
@@ -628,7 +763,7 @@ fun HomeScreen(
                             contentColor = NensColors.OledBlack,
                         ),
                     ) {
-                        Text("Share", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.home_share), fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = onDismissScreenshot,
@@ -638,7 +773,7 @@ fun HomeScreen(
                             contentColor = NensColors.TextPrimary,
                         ),
                     ) {
-                        Text("Close")
+                        Text(stringResource(R.string.home_close))
                     }
                 }
             }
@@ -717,6 +852,107 @@ private fun RecentTransferRow(
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransferQueueRow(
+    item: QueuedTransferItem,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val total = item.totalBytes.coerceAtLeast(1L)
+    val frac = if (item.status == QueuedTransferStatus.COMPLETED) {
+        1f
+    } else if (item.totalBytes > 0L) {
+        (item.bytesSent.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val pct = (frac * 100f).toInt().coerceIn(0, 100)
+    val accent = when (item.status) {
+        QueuedTransferStatus.UPLOADING -> NensColors.AccentCyan
+        QueuedTransferStatus.WAITING_RETRY -> NensColors.AccentAmber
+        QueuedTransferStatus.COMPLETED -> NensColors.AccentEmerald
+        QueuedTransferStatus.FAILED -> NensColors.AccentRose
+        QueuedTransferStatus.QUEUED, QueuedTransferStatus.CANCELLED -> NensColors.TextSecondary
+    }
+    val statusText = when (item.status) {
+        QueuedTransferStatus.QUEUED -> "Queued"
+        QueuedTransferStatus.UPLOADING -> "${item.routeLabel} · $pct% (${NetworkHelper.formatBytes(item.bytesSent)}/${NetworkHelper.formatBytes(item.totalBytes)})"
+        QueuedTransferStatus.WAITING_RETRY -> item.routeLabel
+        QueuedTransferStatus.COMPLETED -> "Sent · ${item.routeLabel} (${NetworkHelper.formatBytes(item.bytesSent)})"
+        QueuedTransferStatus.FAILED -> item.errorMsg ?: "Transfer failed"
+        QueuedTransferStatus.CANCELLED -> "Cancelled"
+    }
+
+    NensCard(
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.fileName,
+                        color = NensColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = statusText,
+                        style = TabularStyle,
+                        color = accent,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.status == QueuedTransferStatus.FAILED) {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Retry transfer",
+                            tint = NensColors.AccentCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (item.status == QueuedTransferStatus.QUEUED ||
+                    item.status == QueuedTransferStatus.UPLOADING ||
+                    item.status == QueuedTransferStatus.WAITING_RETRY
+                ) {
+                    IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Cancel transfer",
+                            tint = NensColors.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            if (item.status == QueuedTransferStatus.UPLOADING ||
+                item.status == QueuedTransferStatus.WAITING_RETRY ||
+                item.status == QueuedTransferStatus.COMPLETED
+            ) {
+                LinearProgressIndicator(
+                    progress = { frac },
+                    color = accent,
+                    trackColor = NensColors.CardSurfaceHi,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp)),
                 )
             }
         }

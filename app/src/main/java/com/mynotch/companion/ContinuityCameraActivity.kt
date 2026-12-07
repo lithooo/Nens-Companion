@@ -10,18 +10,14 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Typeface
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.media.ExifInterface
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
@@ -30,7 +26,55 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.theme.NensColors
+import androidx.compose.ui.res.stringResource
+import com.mynotch.companion.R
+import com.mynotch.companion.ui.theme.NensTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -46,25 +90,18 @@ class ContinuityCameraActivity : AppCompatActivity() {
         COMPACT_PDF("Compact PDF"),
     }
 
-    private lateinit var previewView: PreviewView
-    private lateinit var titleTv: TextView
-    private lateinit var statusTv: TextView
-    private lateinit var photoModeBtn: Button
-    private lateinit var docModeBtn: Button
-    private lateinit var docFormatRow: LinearLayout
-    private val docFormatBtns = mutableMapOf<DocOutputMode, Button>()
-    private lateinit var docToolsRow: LinearLayout
-    private lateinit var enhanceBtn: Button
-    private lateinit var undoPageBtn: Button
-    private lateinit var sendPdfBtn: Button
-    private lateinit var shutterBtn: Button
-
+    private var previewView: PreviewView? = null
     private var imageCapture: ImageCapture? = null
     private var lensFacing: Int = CameraSelector.LENS_FACING_BACK
-    private var targetAi: Boolean = false
-    private var scanDocMode: Boolean = false
-    private var enhanceDoc: Boolean = true
-    private var docOutputMode: DocOutputMode = DocOutputMode.COLOR
+
+    private var targetAi by mutableStateOf(false)
+    private var scanDocMode by mutableStateOf(false)
+    private var enhanceDoc by mutableStateOf(true)
+    private var docOutputMode by mutableStateOf(DocOutputMode.COLOR)
+    private var pageCount by mutableIntStateOf(0)
+    private var busy by mutableStateOf(false)
+    private var statusOverride by mutableStateOf<String?>(null)
+
     private val scannedPages = mutableListOf<File>()
     private val ioExec = Executors.newSingleThreadExecutor()
 
@@ -78,246 +115,75 @@ class ContinuityCameraActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
+        )
         super.onCreate(savedInstanceState)
         targetAi = intent.getBooleanExtra("target_ai", false)
         scanDocMode = intent.getBooleanExtra("scan_doc", false)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        previewView = PreviewView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-        }
-        root.addView(previewView)
-
-        val d = resources.displayMetrics.density
-        val pad = (18 * d).toInt()
-
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP,
-            )
-            setBackgroundColor(Color.parseColor("#99000000"))
-            setPadding(pad, (16 * d).toInt(), pad, (14 * d).toInt())
-        }
-        titleTv = TextView(this).apply {
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
-        }
-        statusTv = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setPadding(0, (3 * d).toInt(), 0, (10 * d).toInt())
-        }
-        val modeSwitch = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        photoModeBtn = Button(this).apply {
-            text = "Photo"
-            textSize = 12f
-            setOnClickListener {
-                HapticHelper.tap(it)
-                scanDocMode = false
-                refreshModeUi()
+        setContent {
+            NensTheme {
+                ContinuityCameraScreen(
+                    targetAi = targetAi,
+                    scanDocMode = scanDocMode,
+                    enhanceDoc = enhanceDoc,
+                    docOutputMode = docOutputMode,
+                    pageCount = pageCount,
+                    busy = busy,
+                    statusOverride = statusOverride,
+                    onBindPreview = { pv ->
+                        previewView = pv
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            startCamera()
+                        }
+                    },
+                    onSelectPhotoMode = {
+                        scanDocMode = false
+                        statusOverride = null
+                    },
+                    onSelectDocMode = {
+                        scanDocMode = true
+                        targetAi = false
+                        statusOverride = null
+                    },
+                    onSelectDocOutputMode = { docOutputMode = it },
+                    onToggleEnhance = { enhanceDoc = !enhanceDoc },
+                    onUndoPage = {
+                        if (scannedPages.isNotEmpty()) {
+                            scannedPages.removeAt(scannedPages.lastIndex).delete()
+                            pageCount = scannedPages.size
+                            statusOverride = null
+                        }
+                    },
+                    onSendPdf = ::buildAndSendPdf,
+                    onShutter = ::captureFrame,
+                    onFlipCamera = {
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                            CameraSelector.LENS_FACING_FRONT
+                        } else {
+                            CameraSelector.LENS_FACING_BACK
+                        }
+                        startCamera()
+                    },
+                    onCancel = { finish() },
+                )
             }
         }
-        docModeBtn = Button(this).apply {
-            text = "Scan Doc → PDF"
-            textSize = 12f
-            setOnClickListener {
-                HapticHelper.tap(it)
-                scanDocMode = true
-                targetAi = false
-                refreshModeUi()
-            }
-        }
-        modeSwitch.addView(photoModeBtn, LinearLayout.LayoutParams(0, (38 * d).toInt(), 1f).apply { marginEnd = (8 * d).toInt() })
-        modeSwitch.addView(docModeBtn, LinearLayout.LayoutParams(0, (38 * d).toInt(), 1.2f))
 
-        topBar.addView(titleTv)
-        topBar.addView(statusTv)
-        topBar.addView(modeSwitch)
-        root.addView(topBar)
-
-        val bottomWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM,
-            )
-            setBackgroundColor(Color.parseColor("#AA000000"))
-            setPadding(pad, (12 * d).toInt(), pad, (16 * d).toInt())
-        }
-
-        docFormatRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-        }
-        DocOutputMode.entries.forEachIndexed { idx, mode ->
-            val b = Button(this).apply {
-                text = mode.label
-                textSize = 11.5f
-                setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
-                setOnClickListener {
-                    HapticHelper.tap(it)
-                    docOutputMode = mode
-                    refreshModeUi()
-                }
-            }
-            docFormatBtns[mode] = b
-            docFormatRow.addView(b, LinearLayout.LayoutParams(0, (34 * d).toInt(), 1f).apply {
-                if (idx < DocOutputMode.entries.lastIndex) marginEnd = (6 * d).toInt()
-            })
-        }
-        bottomWrap.addView(docFormatRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = (8 * d).toInt() })
-
-        docToolsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-        }
-        enhanceBtn = Button(this).apply {
-            text = "Enhance: ON"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#34D399"))
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener {
-                HapticHelper.tap(it)
-                enhanceDoc = !enhanceDoc
-                text = if (enhanceDoc) "Enhance: ON" else "Enhance: OFF"
-                setTextColor(Color.parseColor(if (enhanceDoc) "#34D399" else "#CBD5E1"))
-            }
-        }
-        undoPageBtn = Button(this).apply {
-            text = "Undo Page"
-            textSize = 11.5f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener {
-                if (scannedPages.isNotEmpty()) {
-                    scannedPages.removeAt(scannedPages.lastIndex).delete()
-                    refreshModeUi()
-                }
-            }
-        }
-        sendPdfBtn = Button(this).apply {
-            text = "Send PDF (0)"
-            textSize = 12f
-            setTextColor(Color.parseColor("#A7F3D0"))
-            setTypeface(null, Typeface.BOLD)
-            setBackgroundResource(R.drawable.btn_emerald)
-            setOnClickListener { buildAndSendPdf() }
-        }
-        docToolsRow.addView(enhanceBtn, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply { marginEnd = (6 * d).toInt() })
-        docToolsRow.addView(undoPageBtn, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply { marginEnd = (6 * d).toInt() })
-        docToolsRow.addView(sendPdfBtn, LinearLayout.LayoutParams(0, (40 * d).toInt(), 1.2f))
-        bottomWrap.addView(docToolsRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = (10 * d).toInt() })
-
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val cancelBtn = Button(this).apply {
-            text = "Cancel"
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { finish() }
-        }
-        shutterBtn = Button(this).apply {
-            text = "Snap Photo"
-            setTextColor(Color.BLACK)
-            setTypeface(null, Typeface.BOLD)
-            setBackgroundResource(R.drawable.btn_primary)
-            setOnClickListener {
-                HapticHelper.tap(it)
-                captureFrame()
-            }
-        }
-        val flipBtn = Button(this).apply {
-            text = "Flip"
-            setTextColor(Color.parseColor("#38BDF8"))
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener {
-                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                    CameraSelector.LENS_FACING_FRONT
-                } else {
-                    CameraSelector.LENS_FACING_BACK
-                }
-                startCamera()
-            }
-        }
-        bottomBar.addView(cancelBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (8 * d).toInt() })
-        bottomBar.addView(shutterBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = (8 * d).toInt() })
-        bottomBar.addView(flipBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f))
-        bottomWrap.addView(bottomBar)
-        root.addView(bottomWrap)
-
-        setContentView(root)
-        NetworkHelper.applySafeInsets(this, topBar, applyBottomPadding = false, floatingBottomView = bottomWrap, floatingBottomBaseMargin = 0)
-        refreshModeUi()
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            startCamera()
-        } else {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             camPermLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
-    private fun refreshModeUi() {
-        if (scanDocMode) {
-            titleTv.text = "Document Scanner → PC PDF"
-            statusTv.text = "Captured ${scannedPages.size} page(s) · ${docOutputMode.label} · Auto-crop"
-            docFormatRow.visibility = View.VISIBLE
-            docToolsRow.visibility = View.VISIBLE
-            shutterBtn.text = "+ Add Page"
-            sendPdfBtn.text = "Send PDF (${scannedPages.size})"
-            sendPdfBtn.isEnabled = scannedPages.isNotEmpty()
-            undoPageBtn.isEnabled = scannedPages.isNotEmpty()
-
-            docFormatBtns.forEach { (m, btn) ->
-                val sel = m == docOutputMode
-                btn.setTextColor(Color.parseColor(if (sel) "#000000" else "#CBD5E1"))
-                btn.setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
-                btn.setBackgroundResource(if (sel) R.drawable.btn_primary else R.drawable.pill_chip)
-            }
-
-            docModeBtn.setTextColor(Color.BLACK)
-            docModeBtn.setTypeface(null, Typeface.BOLD)
-            docModeBtn.setBackgroundResource(R.drawable.btn_primary)
-            photoModeBtn.setTextColor(Color.WHITE)
-            photoModeBtn.setTypeface(null, Typeface.NORMAL)
-            photoModeBtn.setBackgroundResource(R.drawable.btn_secondary)
-        } else {
-            titleTv.text = if (targetAi) "Continuity Camera → Ask AI" else "Continuity Camera → PC Shelf"
-            statusTv.text = "Snap a photo to send straight to Nens on PC"
-            docFormatRow.visibility = View.GONE
-            docToolsRow.visibility = View.GONE
-            shutterBtn.text = "Snap Photo"
-
-            photoModeBtn.setTextColor(Color.BLACK)
-            photoModeBtn.setTypeface(null, Typeface.BOLD)
-            photoModeBtn.setBackgroundResource(R.drawable.btn_primary)
-            docModeBtn.setTextColor(Color.WHITE)
-            docModeBtn.setTypeface(null, Typeface.NORMAL)
-            docModeBtn.setBackgroundResource(R.drawable.btn_secondary)
-        }
-    }
-
     private fun startCamera() {
+        val pv = previewView ?: return
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             val provider = future.get()
             val preview = Preview.Builder().build().also {
-                it.surfaceProvider = previewView.surfaceProvider
+                it.surfaceProvider = pv.surfaceProvider
             }
             val cap = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -339,8 +205,8 @@ class ContinuityCameraActivity : AppCompatActivity() {
             finish()
             return
         }
-        shutterBtn.isEnabled = false
-        statusTv.text = if (scanDocMode) "Capturing page ${scannedPages.size + 1}..." else "Capturing photo..."
+        busy = true
+        statusOverride = if (scanDocMode) "Capturing page ${scannedPages.size + 1}..." else "Capturing photo..."
         val tmpFile = File(cacheDir, "continuity_${System.currentTimeMillis()}.jpg")
         val opts = ImageCapture.OutputFileOptions.Builder(tmpFile).build()
         cap.takePicture(
@@ -350,8 +216,9 @@ class ContinuityCameraActivity : AppCompatActivity() {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     if (scanDocMode) {
                         scannedPages.add(tmpFile)
-                        shutterBtn.isEnabled = true
-                        refreshModeUi()
+                        pageCount = scannedPages.size
+                        busy = false
+                        statusOverride = null
                         Toast.makeText(
                             this@ContinuityCameraActivity,
                             "Page ${scannedPages.size} added",
@@ -359,7 +226,7 @@ class ContinuityCameraActivity : AppCompatActivity() {
                         ).show()
                         return
                     }
-                    statusTv.text = "Streaming photo to ${cfg.pcName}..."
+                    statusOverride = "Streaming photo to ${cfg.pcName}..."
                     ioExec.execute {
                         try {
                             val target = if (targetAi) "ai" else "shelf"
@@ -386,16 +253,16 @@ class ContinuityCameraActivity : AppCompatActivity() {
                         } catch (t: Throwable) {
                             tmpFile.delete()
                             runOnUiThread {
-                                shutterBtn.isEnabled = true
-                                statusTv.text = "Failed: ${t.message}"
+                                busy = false
+                                statusOverride = "Failed: ${t.message}"
                             }
                         }
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
-                    shutterBtn.isEnabled = true
-                    statusTv.text = "Camera error: ${exception.message}"
+                    busy = false
+                    statusOverride = "Camera error: ${exception.message}"
                 }
             },
         )
@@ -528,9 +395,8 @@ class ContinuityCameraActivity : AppCompatActivity() {
     private fun buildAndSendPdf() {
         if (scannedPages.isEmpty()) return
         val cfg = Prefs.getPairedPc(this) ?: return
-        shutterBtn.isEnabled = false
-        sendPdfBtn.isEnabled = false
-        statusTv.text = "Generating ${scannedPages.size}-page ${docOutputMode.label} PDF..."
+        busy = true
+        statusOverride = "Generating ${scannedPages.size}-page ${docOutputMode.label} PDF..."
         val pagesCopy = scannedPages.toList()
         val applyEnhance = enhanceDoc
         val mode = docOutputMode
@@ -562,7 +428,7 @@ class ContinuityCameraActivity : AppCompatActivity() {
                     val dstH = procBmp.height * scale
                     val left = (a4W - dstW) * 0.5f
                     val top = (a4H - dstH) * 0.5f
-                    val dstRect = android.graphics.RectF(left, top, left + dstW, top + dstH)
+                    val dstRect = RectF(left, top, left + dstW, top + dstH)
                     page.canvas.drawBitmap(procBmp, null, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
                     doc.finishPage(page)
                     procBmp.recycle()
@@ -570,7 +436,7 @@ class ContinuityCameraActivity : AppCompatActivity() {
                 FileOutputStream(pdfFile).use { fos -> doc.writeTo(fos) }
                 doc.close()
 
-                runOnUiThread { statusTv.text = "Streaming PDF to ${cfg.pcName} Shelf..." }
+                runOnUiThread { statusOverride = "Streaming PDF to ${cfg.pcName} Shelf..." }
                 val rec = pdfFile.inputStream().use { inp ->
                     HybridClient.sendStreamToPc(
                         this,
@@ -595,9 +461,8 @@ class ContinuityCameraActivity : AppCompatActivity() {
                 runCatching { doc.close() }
                 pdfFile.delete()
                 runOnUiThread {
-                    shutterBtn.isEnabled = true
-                    sendPdfBtn.isEnabled = true
-                    statusTv.text = "PDF failed: ${t.message}"
+                    busy = false
+                    statusOverride = "PDF failed: ${t.message}"
                 }
             }
         }
@@ -607,5 +472,255 @@ class ContinuityCameraActivity : AppCompatActivity() {
         scannedPages.forEach { runCatching { it.delete() } }
         ioExec.shutdownNow()
         super.onDestroy()
+    }
+
+    @Composable
+    private fun ContinuityCameraScreen(
+        targetAi: Boolean,
+        scanDocMode: Boolean,
+        enhanceDoc: Boolean,
+        docOutputMode: DocOutputMode,
+        pageCount: Int,
+        busy: Boolean,
+        statusOverride: String?,
+        onBindPreview: (PreviewView) -> Unit,
+        onSelectPhotoMode: () -> Unit,
+        onSelectDocMode: () -> Unit,
+        onSelectDocOutputMode: (DocOutputMode) -> Unit,
+        onToggleEnhance: () -> Unit,
+        onUndoPage: () -> Unit,
+        onSendPdf: () -> Unit,
+        onShutter: () -> Unit,
+        onFlipCamera: () -> Unit,
+        onCancel: () -> Unit,
+    ) {
+        val view = LocalView.current
+        val title = when {
+            scanDocMode -> stringResource(R.string.activity_camera)
+            targetAi -> "Continuity Camera → Ask AI"
+            else -> "Continuity Camera → PC Shelf"
+        }
+        val subtitle = statusOverride ?: when {
+            scanDocMode -> "Captured $pageCount page(s) · ${docOutputMode.label} · Auto-crop"
+            else -> "Snap a photo to send straight to Nens on PC"
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NensColors.OledBlack),
+        ) {
+            AndroidView(
+                factory = { ctx -> PreviewView(ctx).also { onBindPreview(it) } },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                NensCard(
+                    containerColor = NensColors.CardSurface.copy(alpha = 0.88f),
+                    cornerRadius = 22.dp,
+                    contentPadding = PaddingValues(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NensColors.TextPrimary,
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NensColors.TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            NensPillChip(
+                                label = "Photo",
+                                selected = !scanDocMode,
+                                accent = NensColors.AccentCyan,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onSelectPhotoMode()
+                                },
+                            )
+                            NensPillChip(
+                                label = "Scan Doc → PDF",
+                                selected = scanDocMode,
+                                accent = NensColors.AccentCyan,
+                                modifier = Modifier.weight(1.25f),
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onSelectDocMode()
+                                },
+                            )
+                        }
+                    }
+                }
+
+                NensCard(
+                    containerColor = NensColors.CardSurface.copy(alpha = 0.9f),
+                    cornerRadius = 24.dp,
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AnimatedVisibility(visible = scanDocMode) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    DocOutputMode.entries.forEach { m ->
+                                        NensPillChip(
+                                            label = m.label,
+                                            selected = docOutputMode == m,
+                                            accent = NensColors.AccentCyan,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                HapticHelper.tap(view)
+                                                onSelectDocOutputMode(m)
+                                            },
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            HapticHelper.tap(view)
+                                            onToggleEnhance()
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (enhanceDoc) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.CardSurfaceHi,
+                                            contentColor = if (enhanceDoc) NensColors.AccentEmerald else NensColors.TextSecondary,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (enhanceDoc) "Enhance ON" else "Enhance OFF", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            HapticHelper.tap(view)
+                                            onUndoPage()
+                                        },
+                                        enabled = pageCount > 0 && !busy,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = NensColors.CardSurfaceHi,
+                                            contentColor = NensColors.TextPrimary,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier
+                                            .weight(0.95f)
+                                            .height(40.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Undo", maxLines = 1)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            HapticHelper.tap(view)
+                                            onSendPdf()
+                                        },
+                                        enabled = pageCount > 0 && !busy,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = NensColors.AccentEmerald,
+                                            contentColor = ComposeColor.Black,
+                                            disabledContainerColor = NensColors.CardSurfaceHi,
+                                            disabledContentColor = NensColors.TextSecondary,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .height(40.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Send PDF ($pageCount)", fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancel,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = NensColors.CardSurfaceHi,
+                                    contentColor = NensColors.TextPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .height(50.dp),
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onShutter()
+                                },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NensColors.AccentCyan,
+                                    contentColor = ComposeColor.Black,
+                                    disabledContainerColor = NensColors.CardSurfaceHi,
+                                    disabledContentColor = NensColors.TextSecondary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1.45f)
+                                    .height(50.dp),
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (scanDocMode) "+ Add Page" else "Snap Photo",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onFlipCamera()
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = NensColors.CardSurfaceHi,
+                                    contentColor = NensColors.AccentCyan,
+                                ),
+                                modifier = Modifier
+                                    .weight(0.85f)
+                                    .height(50.dp),
+                            ) {
+                                Icon(Icons.Rounded.Cameraswitch, contentDescription = "Flip Camera", modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

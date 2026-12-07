@@ -6,6 +6,7 @@ import com.mynotch.companion.AudioOutputDeviceItem
 import com.mynotch.companion.LocalIps
 import com.mynotch.companion.MonitorInfo
 import com.mynotch.companion.PairedPcConfig
+import com.mynotch.companion.QueuedTransferItem
 import com.mynotch.companion.RemotePcStatus
 import com.mynotch.companion.TransferRecord
 
@@ -28,17 +29,27 @@ data class CompanionSettingsState(
     val trackpadSensitivity: Float = 1.65f,
     val directTouch: Boolean = false,
     val streamSharp: Boolean = false,
+    val appLanguage: String = "en",
 )
 
 data class NensUiState(
     val pairedPc: PairedPcConfig? = null,
+    val pairedPcs: List<PairedPcConfig> = emptyList(),
     val localIps: LocalIps = LocalIps("", ""),
+    val appVersion: String = "4.1.0",
+    val updateChecking: Boolean = false,
+    val availableUpdateTag: String? = null,
+    val availableUpdateUrl: String? = null,
+    val availableUpdateChecksumUrl: String? = null,
+    val updateDownloadProgress: Float? = null,
+    val updateStatusMsg: String? = null,
     val phoneName: String = "",
     val phoneBatteryPct: Int? = null,
     val usbPlugged: Boolean = false,
     val routeLabel: String = "Checking...",
     val lastSeenText: String = "Never",
     val encV2Active: Boolean = false,
+    val isCellularOnly: Boolean = false,
     val isOnline: Boolean = false,
     val isRefreshing: Boolean = false,
     val remoteStatus: RemotePcStatus? = null,
@@ -48,6 +59,7 @@ data class NensUiState(
     val appVolumes: List<AppAudioSessionItem> = emptyList(),
     val audioOutputs: List<AudioOutputDeviceItem> = emptyList(),
     val monitors: List<MonitorInfo> = emptyList(),
+    val transferQueue: List<QueuedTransferItem> = emptyList(),
     val recentTransfers: List<TransferRecord> = emptyList(),
     val screenshotPreview: Triple<Bitmap, String, String>? = null,
     val wakeInProgress: Boolean = false,

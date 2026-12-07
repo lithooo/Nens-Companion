@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.theme.NensColors
+import androidx.compose.ui.res.stringResource
+import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
 import java.text.SimpleDateFormat
@@ -214,7 +216,7 @@ private fun ClipboardHistoryComposeScreen(
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "PC Clipboard",
+                        text = stringResource(R.string.activity_clipboard_history),
                         color = NensColors.TextPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,

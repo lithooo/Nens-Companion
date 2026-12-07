@@ -3,19 +3,15 @@ package com.mynotch.companion
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
-import android.view.Gravity
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
@@ -26,23 +22,70 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.theme.NensColors
+import androidx.compose.ui.res.stringResource
+import com.mynotch.companion.R
+import com.mynotch.companion.ui.theme.NensTheme
+import com.mynotch.companion.ui.theme.TabularStyle
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class WirelessWebcamActivity : AppCompatActivity() {
-    private lateinit var previewView: PreviewView
-    private lateinit var statusTv: TextView
-    private lateinit var pauseBtn: Button
-    private lateinit var resBtn: Button
-    private lateinit var flipBtn: Button
+    private var previewView: PreviewView? = null
 
     private val camExec = Executors.newSingleThreadExecutor()
     private val netExec = Executors.newSingleThreadExecutor()
     private var lensFacing = CameraSelector.LENS_FACING_BACK
-    private var highRes = false // false = 480p low-latency, true = 720p crisp
+    private var highRes by mutableStateOf(false) // false = 480p low-latency, true = 720p crisp
+    private var isPausedUi by mutableStateOf(false)
+    private var statusText by mutableStateOf("Starting stream in PC Mirror tab...")
     private val paused = AtomicBoolean(false)
     private val inFlight = AtomicBoolean(false)
     private var lastFramePushMs = 0L
@@ -59,6 +102,10 @@ class WirelessWebcamActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+        )
         super.onCreate(savedInstanceState)
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
@@ -67,128 +114,49 @@ class WirelessWebcamActivity : AppCompatActivity() {
             return
         }
 
-        val d = resources.displayMetrics.density
-        val pad = (16 * d).toInt()
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-
-        previewView = PreviewView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-        }
-        root.addView(previewView)
-
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#A6000000"))
-            setPadding(pad, (14 * d).toInt(), pad, (12 * d).toInt())
-        }
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val titleTv = TextView(this).apply {
-            text = "Wireless Webcam → ${cfg.pcName}"
-            textSize = 17f
-            setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
-        }
-        statusTv = TextView(this).apply {
-            text = "Starting stream in PC Mirror tab..."
-            textSize = 12f
-            setTextColor(Color.parseColor("#34D399"))
-        }
-        titleCol.addView(titleTv)
-        titleCol.addView(statusTv)
-
-        val closeBtn = Button(this).apply {
-            text = "Stop"
-            textSize = 12f
-            setTextColor(Color.parseColor("#FCA5A5"))
-            setBackgroundResource(R.drawable.btn_rose)
-            setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
-            setOnClickListener { finish() }
-        }
-        topBar.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(closeBtn)
-        root.addView(topBar, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP,
-        ))
-
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#B3000000"))
-            setPadding(pad, (14 * d).toInt(), pad, (16 * d).toInt())
-        }
-        flipBtn = Button(this).apply {
-            text = "Front/Rear"
-            textSize = 12.5f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener {
-                HapticHelper.tap(it)
-                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                    CameraSelector.LENS_FACING_FRONT
-                } else {
-                    CameraSelector.LENS_FACING_BACK
-                }
-                startCamera()
+        setContent {
+            NensTheme {
+                WirelessWebcamScreen(
+                    pcName = cfg.pcName,
+                    statusText = statusText,
+                    highRes = highRes,
+                    isPaused = isPausedUi,
+                    onBindPreview = { pv ->
+                        previewView = pv
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            startCamera()
+                        }
+                    },
+                    onFlipCamera = {
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                            CameraSelector.LENS_FACING_FRONT
+                        } else {
+                            CameraSelector.LENS_FACING_BACK
+                        }
+                        startCamera()
+                    },
+                    onToggleResolution = {
+                        highRes = !highRes
+                        startCamera()
+                    },
+                    onTogglePause = {
+                        val next = !paused.get()
+                        paused.set(next)
+                        isPausedUi = next
+                        statusText = if (next) "Paused" else "Streaming to PC Mirror tab..."
+                    },
+                    onStopAndFinish = { finish() },
+                )
             }
         }
-        resBtn = Button(this).apply {
-            text = "480p Fast"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#38BDF8"))
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener {
-                HapticHelper.tap(it)
-                highRes = !highRes
-                resBtn.text = if (highRes) "720p HD" else "480p Fast"
-                startCamera()
-            }
-        }
-        pauseBtn = Button(this).apply {
-            text = "Pause"
-            textSize = 12.5f
-            setTextColor(Color.BLACK)
-            setTypeface(null, Typeface.BOLD)
-            setBackgroundResource(R.drawable.btn_primary)
-            setOnClickListener {
-                HapticHelper.tap(it)
-                val next = !paused.get()
-                paused.set(next)
-                pauseBtn.text = if (next) "Resume" else "Pause"
-                statusTv.text = if (next) "Paused" else "Streaming to PC Mirror tab..."
-            }
-        }
-        bottomBar.addView(flipBtn, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f).apply { marginEnd = (8 * d).toInt() })
-        bottomBar.addView(resBtn, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f).apply { marginEnd = (8 * d).toInt() })
-        bottomBar.addView(pauseBtn, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f))
-        root.addView(bottomBar, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM,
-        ))
 
-        setContentView(root)
-        NetworkHelper.applySafeInsets(
-            this,
-            topBar,
-            applyBottomPadding = false,
-            floatingBottomView = bottomBar,
-            floatingBottomBaseMargin = 0,
-        )
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            startCamera()
-        } else {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             permLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
     private fun startCamera() {
+        val pv = previewView ?: return
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             val provider = future.get()
@@ -198,7 +166,7 @@ class WirelessWebcamActivity : AppCompatActivity() {
                 .build()
 
             val preview = Preview.Builder().build().also {
-                it.surfaceProvider = previewView.surfaceProvider
+                it.surfaceProvider = pv.surfaceProvider
             }
             val analysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -262,7 +230,7 @@ class WirelessWebcamActivity : AppCompatActivity() {
                         fpsWindowStartMs = t
                         runOnUiThread {
                             if (!paused.get()) {
-                                statusTv.text = "LIVE · ${fps} fps · ${outW}x${outH}"
+                                statusText = "LIVE · ${fps} fps · ${outW}x${outH}"
                             }
                         }
                     }
@@ -283,5 +251,176 @@ class WirelessWebcamActivity : AppCompatActivity() {
         camExec.shutdownNow()
         netExec.shutdownNow()
         super.onDestroy()
+    }
+}
+
+@Composable
+private fun WirelessWebcamScreen(
+    pcName: String,
+    statusText: String,
+    highRes: Boolean,
+    isPaused: Boolean,
+    onBindPreview: (PreviewView) -> Unit,
+    onFlipCamera: () -> Unit,
+    onToggleResolution: () -> Unit,
+    onTogglePause: () -> Unit,
+    onStopAndFinish: () -> Unit,
+) {
+    val view = LocalView.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack),
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PreviewView(ctx).also { pv -> onBindPreview(pv) }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            NensCard(
+                containerColor = NensColors.CardSurface.copy(alpha = 0.88f),
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isPaused) NensColors.AccentAmber.copy(alpha = 0.16f)
+                                    else NensColors.AccentEmerald.copy(alpha = 0.16f)
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = if (isPaused) NensColors.AccentAmber else NensColors.AccentEmerald,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "${stringResource(R.string.activity_webcam)} → $pcName",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = NensColors.TextPrimary,
+                            )
+                            Text(
+                                text = statusText,
+                                style = TabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                                    color = if (isPaused) NensColors.AccentAmber else NensColors.AccentEmerald,
+                                ),
+                            )
+                        }
+                    }
+                    NensPillChip(
+                        label = "Stop",
+                        selected = true,
+                        accent = NensColors.AccentRose,
+                        onClick = {
+                            HapticHelper.tap(view)
+                            onStopAndFinish()
+                        },
+                    )
+                }
+            }
+
+            NensCard(
+                containerColor = NensColors.CardSurface.copy(alpha = 0.9f),
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            HapticHelper.tap(view)
+                            onFlipCamera()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = NensColors.CardSurfaceHi,
+                            contentColor = NensColors.TextPrimary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Cameraswitch, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Flip")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            HapticHelper.tap(view)
+                            onToggleResolution()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = NensColors.CardSurfaceHi,
+                            contentColor = NensColors.AccentCyan,
+                        ),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .height(48.dp),
+                    ) {
+                        Text(
+                            text = if (highRes) "720p HD" else "480p Fast",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            HapticHelper.tap(view)
+                            onTogglePause()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isPaused) NensColors.AccentEmerald else NensColors.AccentCyan,
+                            contentColor = Color.Black,
+                        ),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .height(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (isPaused) "Resume" else "Pause",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

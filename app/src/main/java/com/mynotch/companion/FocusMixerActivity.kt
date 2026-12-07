@@ -59,6 +59,8 @@ import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.theme.NensColors
+import androidx.compose.ui.res.stringResource
+import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
 import java.util.concurrent.Executors
@@ -253,7 +255,7 @@ private fun FocusMixerComposeScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Focus & Sound Mixer",
+                            text = stringResource(R.string.activity_focus_mixer),
                             color = NensColors.TextPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,

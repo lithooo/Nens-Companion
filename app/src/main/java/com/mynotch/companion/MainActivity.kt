@@ -36,6 +36,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
@@ -52,8 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.os.LocaleListCompat
 import com.mynotch.companion.ui.components.NensNavItem
 import com.mynotch.companion.ui.components.NensSpringBottomBar
 import com.mynotch.companion.ui.screens.CompanionSettingsState
@@ -82,11 +85,13 @@ class MainActivity : AppCompatActivity() {
     private val ioExec = Executors.newSingleThreadExecutor()
     private val tpExec = Executors.newSingleThreadExecutor()
     private val mediaExec = Executors.newFixedThreadPool(2)
+    private val updaterExec = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val uiState = MutableStateFlow(NensUiState())
     private val activeTabFlow = MutableStateFlow(0)
 
+    private var lastActivePcToken: String? = null
     private var tpSocket: HybridClient.TrackpadSocketClient? = null
     private var lastVolCommitMs = 0L
     private var volDragging = false
@@ -107,7 +112,7 @@ class MainActivity : AppCompatActivity() {
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            refreshStateFromPrefs()
+        refreshStateFromPrefs()
         }
     }
 
@@ -134,21 +139,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
-        val cfg = Prefs.getPairedPc(this) ?: return@registerForActivityResult
-        ioExec.execute {
-            var okCount = 0
-            for (u in uris) {
-                runCatching {
-                    val rec = HybridClient.sendUriToPc(this, cfg, u) { _, _, _ -> }
-                    Prefs.appendHistory(this, rec)
-                    okCount++
-                }
-            }
-            mainHandler.post {
-                refreshStateFromPrefs()
-                toast("Sent $okCount/${uris.size} file(s) to ${cfg.pcName} ✓")
-            }
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            toast("Pair your PC first")
+            return@registerForActivityResult
         }
+        TransferQueueManager.enqueueUris(this, uris)
+        toast("Queued ${uris.size} file(s) for ${cfg.pcName}")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,13 +165,29 @@ class MainActivity : AppCompatActivity() {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        val savedLang = Prefs.getAppLanguage(this)
+        val currentTags = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+        if ((savedLang == "ar" && !currentTags.startsWith("ar")) ||
+            (savedLang == "en" && currentTags.startsWith("ar"))
+        ) {
+            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(savedLang))
+        }
+
         refreshStateFromPrefs()
 
         setContent {
             val st by uiState.collectAsState()
+            val queue by TransferQueueManager.items.collectAsState()
             val curTab by activeTabFlow.collectAsState()
             val pagerState = rememberPagerState(initialPage = curTab, pageCount = { 4 })
             val scope = rememberCoroutineScope()
+
+            LaunchedEffect(queue) {
+                uiState.update { it.copy(transferQueue = queue) }
+                if (queue.any { it.status == QueuedTransferStatus.COMPLETED }) {
+        refreshStateFromPrefs()
+                }
+            }
 
             LaunchedEffect(pagerState.currentPage) {
                 if (activeTabFlow.value != pagerState.currentPage) {
@@ -183,16 +195,20 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val navItems = remember {
+            val navHome = stringResource(R.string.nav_home)
+            val navRemote = stringResource(R.string.nav_remote)
+            val navTrackpad = stringResource(R.string.nav_trackpad)
+            val navSettings = stringResource(R.string.nav_settings)
+            val navItems = remember(navHome, navRemote, navTrackpad, navSettings) {
                 listOf(
-                    NensNavItem("Home", Icons.Rounded.Home),
-                    NensNavItem("Remote", Icons.Rounded.Tune),
-                    NensNavItem("Trackpad", Icons.Rounded.TouchApp),
-                    NensNavItem("Settings", Icons.Rounded.Settings),
+                    NensNavItem(navHome, Icons.Rounded.Home),
+                    NensNavItem(navRemote, Icons.Rounded.Tune),
+                    NensNavItem(navTrackpad, Icons.Rounded.TouchApp),
+                    NensNavItem(navSettings, Icons.Rounded.Settings),
                 )
             }
 
-            NensTheme {
+            NensTheme(language = st.settings.appLanguage) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     HorizontalPager(
                         state = pagerState,
@@ -204,6 +220,7 @@ class MainActivity : AppCompatActivity() {
                                 state = st,
                                 onRefresh = ::refreshAllDashboardData,
                                 onScanQr = { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) },
+                                onSwitchPc = ::switchActivePc,
                                 onPing = { pingNow(silent = false) },
                                 onOpenRemoteTab = {
                                     scope.launch { pagerState.animateScrollToPage(1) }
@@ -223,6 +240,9 @@ class MainActivity : AppCompatActivity() {
                                 onOpenTrackpadActivity = { startActivity(Intent(this@MainActivity, TrackpadActivity::class.java)) },
                                 onOpenTransfer = ::openTransferRecord,
                                 loadTransferThumb = ::loadTransferThumbSuspend,
+                                onCancelQueuedTransfer = { TransferQueueManager.cancel(it) },
+                                onRetryQueuedTransfer = { TransferQueueManager.retry(this@MainActivity, it) },
+                                onClearFinishedTransfers = { TransferQueueManager.clearFinished() },
                                 onSaveScreenshot = ::saveScreenshotToGallery,
                                 onShareScreenshot = ::shareScreenshotBitmap,
                                 onDismissScreenshot = { uiState.update { it.copy(screenshotPreview = null) } },
@@ -277,15 +297,15 @@ class MainActivity : AppCompatActivity() {
                                 onRefreshMonitors = ::loadMonitors,
                                 onToggleSharp = { sharp ->
                                     Prefs.setStreamSharpMode(this@MainActivity, sharp)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onToggleDirectTouch = { direct ->
                                     Prefs.setDirectTouchMode(this@MainActivity, direct)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onSensitivityChange = { sens ->
                                     Prefs.setTrackpadSensitivity(this@MainActivity, sens)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onOpenFullscreen = { startScreen, monIdx ->
                                     startActivity(
@@ -310,35 +330,46 @@ class MainActivity : AppCompatActivity() {
                                 onToggleStrictEncryption = { on ->
                                     Prefs.setStrictEncryptionEnabled(this@MainActivity, on)
                                     HybridClient.strictEncryptionEnabled = on
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
+                                onSwitchPc = ::switchActivePc,
+                                onRemovePc = ::removePairedPc,
                                 onRePairQr = { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) },
                                 onUnpairConfirm = ::unpairAndClearToken,
+                                onCheckUpdates = ::checkForAppUpdate,
+                                onDownloadAndInstallUpdate = ::downloadAndInstallAppUpdate,
                                 onToggleAutoClipSync = { on ->
                                     Prefs.setAutoClipSyncEnabled(this@MainActivity, on)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onToggleAutoScreenshotSync = { on ->
                                     if (on && !PhoneGalleryHelper.hasGalleryPermission(this@MainActivity)) {
                                         galleryPermLauncher.launch(PhoneGalleryHelper.requiredPermission())
                                     }
                                     Prefs.setAutoScreenshotSyncEnabled(this@MainActivity, on)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onToggleNotifForwarding = { on ->
                                     Prefs.setNotifForwardEnabled(this@MainActivity, on)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onOpenMutedAppsDialog = ::showMutedAppsDialog,
                                 onTogglePcBatteryAlerts = { on ->
                                     Prefs.setPcBatteryAlertsEnabled(this@MainActivity, on)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onTrackpadSensitivityCommit = { sens ->
                                     Prefs.setTrackpadSensitivity(this@MainActivity, sens)
-                                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                                 },
                                 onRunTestLabTool = ::runTestLabTool,
+                                onSelectLanguage = { lang ->
+                                    Prefs.setAppLanguage(this@MainActivity, lang)
+                                    refreshStateFromPrefs()
+                                    AppCompatDelegate.setApplicationLocales(
+                                        LocaleListCompat.forLanguageTags(lang)
+                                    )
+                                },
                             )
                         }
                     }
@@ -408,6 +439,7 @@ class MainActivity : AppCompatActivity() {
         tpExec.shutdown()
         mediaExec.shutdownNow()
         ioExec.shutdownNow()
+        updaterExec.shutdownNow()
         transferThumbCache.evictAll()
         super.onDestroy()
     }
@@ -425,6 +457,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshStateFromPrefs() {
         val cfg = Prefs.getPairedPc(this)
+        val allPcs = Prefs.getPairedPcs(this)
         val ips = NetworkHelper.detectLocalIps()
         val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
@@ -432,20 +465,44 @@ class MainActivity : AppCompatActivity() {
         val strictEnc = Prefs.isStrictEncryptionEnabled(this)
         HybridClient.strictEncryptionEnabled = strictEnc
 
-        if (cfg != null && tpSocket == null) {
-            // Leave lazy initialization to first touch; recreate on token change is handled by unpair/re-pair
+        if (lastActivePcToken != cfg?.token) {
+            lastActivePcToken = cfg?.token
+            runCatching {
+                tpExec.execute {
+                    runCatching { tpSocket?.close() }
+                    tpSocket = null
+                }
+            }
+            PcAudioStreamPlayer.stop()
+            CryptoHelper.clearReplayCache()
+            lastArtKey = ""
+            uiState.update {
+                it.copy(
+                    remoteStatus = null,
+                    albumArt = null,
+                    pcAudioStreaming = false,
+                    appVolumes = emptyList(),
+                    audioOutputs = emptyList(),
+                    monitors = emptyList(),
+                    selectedSessionId = "",
+                    isOnline = false,
+                )
+            }
         }
 
         uiState.update { cur ->
             cur.copy(
                 pairedPc = cfg,
+                pairedPcs = allPcs,
                 localIps = ips,
+                appVersion = UpdateChecker.currentVersionName(this),
                 phoneName = NetworkHelper.deviceName(this),
                 phoneBatteryPct = NetworkHelper.batteryPercent(this),
                 usbPlugged = NetworkHelper.isUsbPlugged(this),
                 routeLabel = if (cfg == null) "Unpaired" else Prefs.getLastRouteStatus(this),
                 lastSeenText = Prefs.formatRelativeLastSeen(this),
                 encV2Active = HybridClient.lastResponseUsedV2,
+                isCellularOnly = NetworkHelper.isCellularOnly(this),
                 pcAudioStreaming = PcAudioStreamPlayer.isStreaming(),
                 recentTransfers = Prefs.getHistory(this),
                 permissions = PermissionsHealthState(
@@ -466,6 +523,7 @@ class MainActivity : AppCompatActivity() {
                     trackpadSensitivity = Prefs.getTrackpadSensitivity(this),
                     directTouch = Prefs.isDirectTouchMode(this),
                     streamSharp = Prefs.isStreamSharpMode(this),
+                    appLanguage = Prefs.getAppLanguage(this),
                 ),
             )
         }
@@ -494,7 +552,7 @@ class MainActivity : AppCompatActivity() {
                 route to ms
             }.onSuccess { (route, ms) ->
                 mainHandler.post {
-                    refreshStateFromPrefs()
+        refreshStateFromPrefs()
                     uiState.update {
                         it.copy(
                             isOnline = true,
@@ -556,10 +614,35 @@ class MainActivity : AppCompatActivity() {
                             lastSeenText = Prefs.formatRelativeLastSeen(this),
                         )
                     }
+                    val selSess = finalSt.sessions.firstOrNull { it.sessionId == selId }
+                        ?: finalSt.sessions.firstOrNull { it.isActive }
+                        ?: finalSt.sessions.firstOrNull()
+                    NensNowPlayingWidget.updateCacheAndRefresh(
+                        ctx = this,
+                        title = selSess?.title?.takeIf { it.isNotBlank() } ?: finalSt.trackTitle,
+                        artist = selSess?.artist?.takeIf { it.isNotBlank() } ?: finalSt.trackArtist,
+                        isPlaying = selSess?.isPlaying ?: finalSt.isPlaying,
+                        hasMedia = finalSt.hasMedia || (selSess != null && selSess.title.isNotBlank()),
+                        pcName = finalSt.pcName,
+                        isOnline = true,
+                        albumArt = null,
+                        updateArtFile = false,
+                    )
                     fetchAlbumArtIfNeeded()
                 }
             }.onFailure { err ->
                 Prefs.setLastRouteStatus(this, "Offline")
+                NensNowPlayingWidget.updateCacheAndRefresh(
+                    ctx = this,
+                    title = "",
+                    artist = "",
+                    isPlaying = false,
+                    hasMedia = false,
+                    pcName = cfg.pcName,
+                    isOnline = false,
+                    albumArt = null,
+                    updateArtFile = false,
+                )
                 mainHandler.post {
                     uiState.update {
                         it.copy(
@@ -595,6 +678,17 @@ class MainActivity : AppCompatActivity() {
         lastArtKey = key
         mediaExec.execute {
             val bmp = HybridClient.fetchAlbumArt(this, cfg, selId)
+            NensNowPlayingWidget.updateCacheAndRefresh(
+                ctx = this,
+                title = title,
+                artist = artist,
+                isPlaying = activeSession?.isPlaying ?: st.isPlaying,
+                hasMedia = true,
+                pcName = st.pcName,
+                isOnline = true,
+                albumArt = bmp,
+                updateArtFile = true,
+            )
             mainHandler.post {
                 if (lastArtKey == key) {
                     uiState.update { it.copy(albumArt = bmp) }
@@ -694,7 +788,7 @@ class MainActivity : AppCompatActivity() {
             toast("Pair your PC first")
             return
         }
-        PcAudioStreamPlayer.start(cfg) { streaming, msg ->
+        PcAudioStreamPlayer.start(this, cfg) { streaming, msg ->
             mainHandler.post {
                 uiState.update { it.copy(pcAudioStreaming = streaming) }
                 if (!msg.isNullOrBlank()) toast(msg)
@@ -785,6 +879,12 @@ class MainActivity : AppCompatActivity() {
             toast("No PC MAC stored — scan QR once from Nens Settings")
             return
         }
+        if (NetworkHelper.isCellularOnly(this)) {
+            val hint = "Wake-on-LAN requires Wi-Fi on the same LAN as ${cfg.pcName} (Wi-Fi wakes Sleep S3; Ethernet for Shutdown S5)."
+            uiState.update { it.copy(isCellularOnly = true, wakeStatusMsg = hint) }
+            toast("Connect to Wi-Fi on your PC's LAN to send Wake-on-LAN")
+            return
+        }
         val myGen = wakeAttemptGen.incrementAndGet()
         uiState.update { it.copy(wakeInProgress = true, wakeStatusMsg = "Sending Wake-on-LAN magic packet...") }
         ioExec.execute {
@@ -827,7 +927,7 @@ class MainActivity : AppCompatActivity() {
                     if (ok) {
                         uiState.update { it.copy(isOnline = true, wakeInProgress = false, wakeStatusMsg = null) }
                         refreshRemoteStatus()
-                        refreshStateFromPrefs()
+        refreshStateFromPrefs()
                     } else {
                         uiState.update { it.copy(wakeStatusMsg = "Waking ${cfg.pcName}... ($attempt/15)") }
                         pollWakeAttempt(cfg, gen, attempt + 1)
@@ -997,6 +1097,105 @@ class MainActivity : AppCompatActivity() {
         toast("Unpaired & token cleared ✓")
     }
 
+    private fun switchActivePc(target: PairedPcConfig) {
+        Prefs.setActivePc(this, target.token)
+        Prefs.setLastRouteStatus(this, "Switching...")
+        refreshStateFromPrefs()
+        refreshAllDashboardData()
+        toast("Switched active PC to ${target.pcName}")
+    }
+
+    private fun removePairedPc(target: PairedPcConfig) {
+        val remaining = Prefs.removePairedPc(this, target.token)
+        if (remaining == null) {
+            MyNotchReceiverService.stopForUnpair(this)
+            toast("Removed ${target.pcName} (unpaired)")
+        } else {
+            toast("Removed ${target.pcName}; active: ${remaining.pcName}")
+        }
+        refreshStateFromPrefs()
+        if (remaining != null) {
+            refreshAllDashboardData()
+        }
+    }
+
+    private fun checkForAppUpdate() {
+        uiState.update { it.copy(updateChecking = true, updateStatusMsg = "Checking GitHub Releases...") }
+        updaterExec.execute {
+            runCatching { UpdateChecker.checkLatestRelease(this) }
+                .onSuccess { upd ->
+                    mainHandler.post {
+                        if (upd != null) {
+                            uiState.update {
+                                it.copy(
+                                    updateChecking = false,
+                                    availableUpdateTag = upd.versionTag,
+                                    availableUpdateUrl = upd.apkUrl,
+                                    availableUpdateChecksumUrl = upd.checksumUrl,
+                                    updateStatusMsg = "Update ${upd.versionTag} available!",
+                                )
+                            }
+                        } else {
+                            uiState.update {
+                                it.copy(
+                                    updateChecking = false,
+                                    availableUpdateTag = null,
+                                    availableUpdateUrl = null,
+                                    availableUpdateChecksumUrl = null,
+                                    updateStatusMsg = "You are on the latest version (v${UpdateChecker.currentVersionName(this)}).",
+                                )
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    mainHandler.post {
+                        uiState.update {
+                            it.copy(
+                                updateChecking = false,
+                                updateStatusMsg = "Update check failed: ${err.message}",
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun downloadAndInstallAppUpdate() {
+        val url = uiState.value.availableUpdateUrl ?: return
+        val cUrl = uiState.value.availableUpdateChecksumUrl
+        uiState.update { it.copy(updateDownloadProgress = 0.02f, updateStatusMsg = "Downloading APK...") }
+        updaterExec.execute {
+            runCatching {
+                UpdateChecker.downloadAndVerifyApk(this, url, cUrl) { frac, msg ->
+                    mainHandler.post {
+                        uiState.update { it.copy(updateDownloadProgress = frac, updateStatusMsg = msg) }
+                    }
+                }
+            }.onSuccess { apk ->
+                mainHandler.post {
+                    uiState.update {
+                        it.copy(updateDownloadProgress = null, updateStatusMsg = "Launching Android installer...")
+                    }
+                    val started = runCatching { UpdateChecker.launchApkInstaller(this, apk) }.getOrDefault(false)
+                    if (!started) {
+                        toast("Allow 'Install unknown apps' for Nens Companion, then tap Install again")
+                    }
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    uiState.update {
+                        it.copy(
+                            updateDownloadProgress = null,
+                            updateStatusMsg = "Update failed: ${err.message}",
+                        )
+                    }
+                    toast("Update failed: ${err.message}")
+                }
+            }
+        }
+    }
+
     private fun runTestLabTool(id: Int) {
         val cfg = Prefs.getPairedPc(this) ?: run {
             uiState.update { it.copy(testLabResult = "Pair with a Nens PC first.") }
@@ -1112,7 +1311,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("Save") { _, _ ->
                 Prefs.setMutedNotifPackages(this, muted)
-                refreshStateFromPrefs()
+        refreshStateFromPrefs()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1123,6 +1322,7 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                TransferQueueManager.onNetworkChanged(this@MainActivity)
                 scheduleMainReconnect()
             }
 
@@ -1131,6 +1331,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                TransferQueueManager.onNetworkChanged(this@MainActivity)
                 scheduleMainReconnect()
             }
         }
@@ -1164,7 +1365,7 @@ class MainActivity : AppCompatActivity() {
                     mainHandler.post {
                         if (mainNetGen.get() != gen) return@post
                         if (ok) {
-                            refreshStateFromPrefs()
+        refreshStateFromPrefs()
                             refreshRemoteStatus()
                         } else {
                             attempt(idx + 1)

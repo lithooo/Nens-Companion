@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">رفيق Nens</string>
+    <string name="accessibility_clip_desc">مزامنة النصوص والروابط والصور المنسوخة تلقائياً من حافظة الهاتف إلى حاسوب Nens المقترن.</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_remote">التحكم</string>
+    <string name="nav_trackpad">لوحة اللمس</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Language Card -->
+    <string name="settings_language_title">اللغة / Language</string>
+    <string name="settings_language_subtitle">التبديل بين العربية والإنجليزية مع قلب الواجهة من اليمين لليسار تلقائياً.</string>
+    <string name="lang_english">English</string>
+    <string name="lang_arabic">العربية</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_subtitle">الأذونات وتشفير AES-256-GCM v2 والتشخيص</string>
+    <string name="settings_perms_title">صحة الأذونات</string>
+    <string name="settings_perms_subtitle">اضغط على أي بطاقة لمنح أو التحقق من صلاحيات النظام.</string>
+    <string name="perm_notifications">الإشعارات</string>
+    <string name="perm_clipboard_sync">مزامنة الحافظة</string>
+    <string name="perm_battery_unrestricted">بطارية بلا قيود</string>
+    <string name="perm_gallery">المعرض</string>
+    <string name="perm_active">نشط</string>
+    <string name="perm_tap_grant">اضغط للتفعيل</string>
+    <string name="perm_grant_overlay">منح الظهور فوق التطبيقات</string>
+    <string name="perm_read_logs_ok">صلاحية ADB READ_LOGS الاختيارية: ممنوحة</string>
+    <string name="perm_read_logs_missing">صلاحية ADB READ_LOGS الاختيارية: غير مضبوطة</string>
+    <string name="perm_copy_adb">نسخ أمر ADB</string>
+
+    <string name="settings_security_title">الأمان والاتصال</string>
+    <string name="settings_strict_aes_title">تشفير AES-256-GCM الصارم فقط</string>
+    <string name="settings_strict_aes_sub">طلب التحقق عبر AAD والطابع الزمني v2 ورفض البيانات غير المشفرة</string>
+    <string name="settings_auto_clip_title">مزامنة الحافظة تلقائياً</string>
+    <string name="settings_auto_clip_sub">إرسال النصوص والصور المنسوخة تلقائياً للحاسوب</string>
+    <string name="settings_auto_shot_title">مزامنة لقطات الشاشة تلقائياً</string>
+    <string name="settings_auto_shot_sub">إرسال لقطات الشاشة الجديدة لرف الحاسوب</string>
+    <string name="settings_notif_fwd_title">توجيه الإشعارات</string>
+    <string name="settings_notif_fwd_sub">عرض تنبيهات الهاتف والرد السريع على النوتش</string>
+    <string name="settings_muted_apps_fmt">التطبيقات المكتومة (%1$d)</string>
+    <string name="settings_pc_battery_title">تنبيهات بطارية الحاسوب</string>
+    <string name="settings_pc_battery_sub">تنبيه عند انخفاض البطارية أقل من 15%% أو اكتمالها 100%%</string>
+    <string name="settings_trackpad_sens">حساسية لوحة اللمس</string>
+    <string name="settings_paired_pcs_fmt">الحواسيب المقترنة (%1$d)</string>
+    <string name="settings_pair_qr">+ ربط حاسوب (QR)</string>
+    <string name="settings_scan_qr">مسح QR</string>
+    <string name="settings_unpair_all">إلغاء اقتران الكل</string>
+    <string name="settings_unpair_confirm_title">إلغاء الاقتران ومسح المفتاح؟</string>
+    <string name="settings_unpair_confirm_msg">سيتم حذف رمز الاقتران 256-بت ومعلومات الشبكة وإيقاف خدمة الخلفية.</string>
+    <string name="settings_unpair_confirm_btn">إلغاء الاقتران</string>
+    <string name="settings_updates_title">تحديثات التطبيق</string>
+    <string name="settings_updates_sub">التحقق من أحدث إصدار موقع من GitHub Releases.</string>
+    <string name="settings_updates_checking">جاري التحقق...</string>
+    <string name="settings_updates_check">التحقق من التحديثات</string>
+    <string name="settings_updates_install_fmt">تثبيت %1$s</string>
+    <string name="settings_test_lab_title">مختبر اختبار AES-GCM (6 أدوات)</string>
+    <string name="settings_test_lab_sub">تشخيص مشفر مباشر مع الحاسوب</string>
+
+    <!-- Home Screen -->
+    <string name="home_title">Nens</string>
+    <string name="home_online">متصل</string>
+    <string name="home_offline">غير متصل</string>
+    <string name="home_unpaired">غير مقترن</string>
+    <string name="home_scan_qr_pair">امسح رمز QR للاقتران</string>
+    <string name="home_quick_actions">إجراءات سريعة</string>
+    <string name="home_recent_transfers">التحويلات الأخيرة</string>
+    <string name="home_clear">مسح</string>
+    <string name="home_save">حفظ</string>
+    <string name="home_share">مشاركة</string>
+    <string name="home_close">إغلاق</string>
+    <string name="action_pc_files">ملفات الحاسوب</string>
+    <string name="action_pc_files_sub">المعاينة والبحث</string>
+    <string name="action_clipboard">حافظة الحاسوب</string>
+    <string name="action_clipboard_sub">آخر 15 عنصر</string>
+    <string name="action_focus_mixer">مازج التركيز</string>
+    <string name="action_focus_mixer_sub">مؤقت و9 أصوات</string>
+    <string name="action_scan_doc">مسح مستند PDF</string>
+    <string name="action_scan_doc_sub">صفحات A4 متعددة</string>
+    <string name="action_webcam">كاميرا لاسلكية</string>
+    <string name="action_webcam_sub">بث للمرآة</string>
+    <string name="action_voice_memo">مذكرة صوتية</string>
+    <string name="action_voice_memo_sub">صوت للرف</string>
+    <string name="action_screenshot">لقطة شاشة سريعة</string>
+    <string name="action_screenshot_sub">جلب بدقة كاملة</string>
+    <string name="action_send_files">إرسال ملفات</string>
+    <string name="action_send_files_sub">اختر للحاسوب</string>
+    <string name="action_push_clip">إرسال الحافظة</string>
+    <string name="action_push_clip_sub">الهاتف إلى الحاسوب</string>
+    <string name="action_live_pad">الشاشة ولوحة اللمس</string>
+    <string name="action_live_pad_sub">تحكم بملء الشاشة</string>
+
+    <!-- Remote Screen -->
+    <string name="remote_title">التحكم عن بُعد</string>
+    <string name="remote_nothing_playing">لا يوجد تشغيل حالياً</string>
+    <string name="remote_listen_pc_on">جاري الاستماع</string>
+    <string name="remote_listen_pc_off">صوت الحاسوب</string>
+    <string name="remote_muted">مكتوم</string>
+    <string name="remote_mute">كتم</string>
+    <string name="remote_scan">بحث</string>
+    <string name="remote_sync">مزامنة</string>
+
+    <!-- Trackpad Screen -->
+    <string name="trackpad_title">لوحة اللمس</string>
+    <string name="trackpad_fullscreen">ملء الشاشة</string>
+    <string name="trackpad_keyboard">لوحة المفاتيح</string>
+
+    <!-- Standalone Activity Titles -->
+    <string name="activity_pc_files">ملفات الحاسوب</string>
+    <string name="activity_clipboard_history">سجل حافظة الحاسوب</string>
+    <string name="activity_focus_mixer">التركيز والأجواء</string>
+    <string name="activity_camera">ماسح المستندات</string>
+    <string name="activity_webcam">الكاميرا اللاسلكية</string>
+    <string name="activity_qr_scan">الاقتران مع حاسوب Nens</string>
+    <string name="activity_voice_memo">المذكرة الصوتية</string>
+
+    <!-- Quick Settings Tiles -->
+    <string name="tile_push_clipboard">إرسال الحافظة</string>
+    <string name="tile_pc_screenshot">لقطة شاشة الحاسوب</string>
+    <string name="tile_trackpad">لوحة لمس الحاسوب</string>
+    <string name="tile_focus_mode">تركيز Nens</string>
+</resources>

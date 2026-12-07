@@ -24,15 +24,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -47,10 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mynotch.companion.PairedPcConfig
+import com.mynotch.companion.R
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
@@ -69,8 +77,12 @@ fun SettingsScreen(
     onGrantOverlay: () -> Unit,
     onCopyReadLogsCmd: () -> Unit,
     onToggleStrictEncryption: (Boolean) -> Unit,
+    onSwitchPc: (PairedPcConfig) -> Unit,
+    onRemovePc: (PairedPcConfig) -> Unit,
     onRePairQr: () -> Unit,
     onUnpairConfirm: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
     onToggleAutoClipSync: (Boolean) -> Unit,
     onToggleAutoScreenshotSync: (Boolean) -> Unit,
     onToggleNotifForwarding: (Boolean) -> Unit,
@@ -78,6 +90,7 @@ fun SettingsScreen(
     onTogglePcBatteryAlerts: (Boolean) -> Unit,
     onTrackpadSensitivityCommit: (Float) -> Unit,
     onRunTestLabTool: (Int) -> Unit,
+    onSelectLanguage: (String) -> Unit,
 ) {
     val perms = state.permissions
     val sets = state.settings
@@ -98,17 +111,51 @@ fun SettingsScreen(
         item {
             Column {
                 Text(
-                    text = "Settings",
+                    text = stringResource(R.string.settings_title),
                     color = NensColors.TextPrimary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp,
                 )
                 Text(
-                    text = "Permissions, AES-256-GCM v2 Security & Diagnostics",
+                    text = stringResource(R.string.settings_subtitle),
                     color = NensColors.TextSecondary,
                     fontSize = 12.sp,
                 )
+            }
+        }
+
+        // 0. Language / اللغة Card (Instant Bilingual + RTL Mirroring Switcher)
+        item {
+            NensCard {
+                Text(
+                    text = stringResource(R.string.settings_language_title),
+                    color = NensColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.settings_language_subtitle),
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NensPillChip(
+                        label = stringResource(R.string.lang_english),
+                        selected = sets.appLanguage != "ar",
+                        onClick = { onSelectLanguage("en") },
+                    )
+                    NensPillChip(
+                        label = stringResource(R.string.lang_arabic),
+                        selected = sets.appLanguage == "ar",
+                        onClick = { onSelectLanguage("ar") },
+                    )
+                }
             }
         }
 
@@ -116,14 +163,14 @@ fun SettingsScreen(
         item {
             NensCard {
                 Text(
-                    text = "Permissions Health",
+                    text = stringResource(R.string.settings_perms_title),
                     color = NensColors.TextPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Tap any tile to grant or verify Android system access.",
+                    text = stringResource(R.string.settings_perms_subtitle),
                     color = NensColors.TextSecondary,
                     fontSize = 12.sp,
                 )
@@ -131,13 +178,13 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PermissionDotTile(
-                            label = "Notifications",
+                            label = stringResource(R.string.perm_notifications),
                             ok = perms.notifListenerOk,
                             modifier = Modifier.weight(1f),
                             onClick = onGrantNotifications,
                         )
                         PermissionDotTile(
-                            label = "Clipboard Sync",
+                            label = stringResource(R.string.perm_clipboard_sync),
                             ok = perms.accessibilityOk,
                             modifier = Modifier.weight(1f),
                             onClick = onGrantAccessibility,
@@ -145,13 +192,13 @@ fun SettingsScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PermissionDotTile(
-                            label = "Battery Unrestricted",
+                            label = stringResource(R.string.perm_battery_unrestricted),
                             ok = perms.batteryUnrestrictedOk,
                             modifier = Modifier.weight(1f),
                             onClick = onGrantBatteryExemption,
                         )
                         PermissionDotTile(
-                            label = "Gallery",
+                            label = stringResource(R.string.perm_gallery),
                             ok = perms.galleryOk,
                             modifier = Modifier.weight(1f),
                             onClick = onGrantGallery,
@@ -169,7 +216,7 @@ fun SettingsScreen(
                             contentColor = NensColors.AccentAmber,
                         ),
                     ) {
-                        Text("Grant Display Over Apps (Overlay Fallback)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.perm_grant_overlay), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -179,12 +226,12 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (perms.readLogsOk) "Optional ADB READ_LOGS: Granted" else "Optional ADB READ_LOGS: Not set",
+                        text = if (perms.readLogsOk) stringResource(R.string.perm_read_logs_ok) else stringResource(R.string.perm_read_logs_missing),
                         color = if (perms.readLogsOk) NensColors.AccentEmerald else NensColors.TextMuted,
                         fontSize = 11.sp,
                     )
                     NensPillChip(
-                        label = "Copy ADB Cmd",
+                        label = stringResource(R.string.perm_copy_adb),
                         selected = false,
                         onClick = onCopyReadLogsCmd,
                     )
@@ -204,7 +251,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Security & Connection",
+                        text = stringResource(R.string.settings_security_title),
                         color = NensColors.TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -213,27 +260,27 @@ fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
 
                 SettingsSwitchRow(
-                    title = "Strict AES-256-GCM Only",
-                    subtitle = "Require v2 AAD + timestamp verification; reject plain or v1 LAN payloads",
+                    title = stringResource(R.string.settings_strict_aes_title),
+                    subtitle = stringResource(R.string.settings_strict_aes_sub),
                     checked = sets.strictEncryption,
                     accent = NensColors.AccentEmerald,
                     onCheckedChange = onToggleStrictEncryption,
                 )
                 SettingsSwitchRow(
-                    title = "Auto Clipboard Sync",
-                    subtitle = "Push copied phone text & images automatically",
+                    title = stringResource(R.string.settings_auto_clip_title),
+                    subtitle = stringResource(R.string.settings_auto_clip_sub),
                     checked = sets.autoClipSync,
                     onCheckedChange = onToggleAutoClipSync,
                 )
                 SettingsSwitchRow(
-                    title = "Auto Screenshot Sync",
-                    subtitle = "Push new phone screenshots to PC Shelf",
+                    title = stringResource(R.string.settings_auto_shot_title),
+                    subtitle = stringResource(R.string.settings_auto_shot_sub),
                     checked = sets.autoScreenshotSync,
                     onCheckedChange = onToggleAutoScreenshotSync,
                 )
                 SettingsSwitchRow(
-                    title = "Notification Forwarding",
-                    subtitle = "Mirror phone alerts & inline Quick Reply to Windows Notch",
+                    title = stringResource(R.string.settings_notif_fwd_title),
+                    subtitle = stringResource(R.string.settings_notif_fwd_sub),
                     checked = sets.notifForwarding,
                     onCheckedChange = onToggleNotifForwarding,
                 )
@@ -244,15 +291,15 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     NensPillChip(
-                        label = "Muted Apps (${sets.mutedPackageCount})",
+                        label = stringResource(R.string.settings_muted_apps_fmt, sets.mutedPackageCount),
                         selected = sets.mutedPackageCount > 0,
                         accent = NensColors.AccentAmber,
                         onClick = onOpenMutedAppsDialog,
                     )
                 }
                 SettingsSwitchRow(
-                    title = "PC Battery Alerts",
-                    subtitle = "Notify when Windows laptop drops below 15% or hits 100%",
+                    title = stringResource(R.string.settings_pc_battery_title),
+                    subtitle = stringResource(R.string.settings_pc_battery_sub),
                     checked = sets.pcBatteryAlerts,
                     onCheckedChange = onTogglePcBatteryAlerts,
                 )
@@ -264,7 +311,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Trackpad Sensitivity",
+                        text = stringResource(R.string.settings_trackpad_sens),
                         color = NensColors.TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
@@ -289,6 +336,70 @@ fun SettingsScreen(
                 )
 
                 Spacer(Modifier.height(12.dp))
+                if (state.pairedPcs.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.settings_paired_pcs_fmt, state.pairedPcs.size),
+                        color = NensColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    state.pairedPcs.forEach { pc ->
+                        val isAct = pc.token == state.pairedPc?.token
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSwitchPc(pc) },
+                            color = if (isAct) NensColors.AccentCyan.copy(alpha = 0.12f) else NensColors.CardSurfaceHi,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.75.dp, if (isAct) NensColors.AccentCyan.copy(alpha = 0.45f) else NensColors.HairlineRim),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = if (isAct) NensColors.AccentCyan else Color.Transparent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pc.pcName,
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = pc.pcLanIp.ifBlank { pc.pcTailscaleIp.ifBlank { "LAN / Tailscale" } },
+                                        style = TabularStyle,
+                                        color = NensColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemovePc(pc) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove PC",
+                                        tint = NensColors.AccentRose,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -306,7 +417,7 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (paired) "Re-Pair (Scan QR)" else "Scan QR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (paired) stringResource(R.string.settings_pair_qr) else stringResource(R.string.settings_scan_qr), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Button(
                         onClick = { showUnpairConfirm = true },
@@ -324,7 +435,107 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Unpair & Clear", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.settings_unpair_all), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // 2.5 In-App Self-Updater Card
+        item {
+            NensCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = NensColors.AccentEmerald,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_updates_title),
+                            color = NensColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = NensColors.AccentCyan.copy(alpha = 0.14f),
+                        border = BorderStroke(0.75.dp, NensColors.AccentCyan.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = "v${state.appVersion}",
+                            style = TabularStyle,
+                            color = NensColors.AccentCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = state.updateStatusMsg ?: stringResource(R.string.settings_updates_sub),
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                state.updateDownloadProgress?.let { prog ->
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { prog.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                        color = NensColors.AccentEmerald,
+                        trackColor = NensColors.CardSurfaceHi,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onCheckUpdates,
+                        enabled = !state.updateChecking && state.updateDownloadProgress == null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.CardSurfaceHi,
+                            contentColor = NensColors.TextPrimary,
+                        ),
+                    ) {
+                        Text(
+                            text = if (state.updateChecking) stringResource(R.string.settings_updates_checking) else stringResource(R.string.settings_updates_check),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (!state.availableUpdateUrl.isNullOrBlank()) {
+                        Button(
+                            onClick = onDownloadAndInstallUpdate,
+                            enabled = state.updateDownloadProgress == null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NensColors.AccentEmerald,
+                                contentColor = NensColors.OledBlack,
+                            ),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_updates_install_fmt, state.availableUpdateTag ?: ""),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
@@ -350,13 +561,13 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "AES-GCM Test Lab (6 Tools)",
+                                text = stringResource(R.string.settings_test_lab_title),
                                 color = NensColors.TextPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Live encrypted diagnostics against PC",
+                                text = stringResource(R.string.settings_test_lab_sub),
                                 color = NensColors.TextSecondary,
                                 fontSize = 11.sp,
                             )
@@ -430,9 +641,9 @@ fun SettingsScreen(
 
     if (showUnpairConfirm) {
         NensConfirmSheet(
-            title = "Unpair & Clear Token?",
-            message = "This removes the stored 256-bit pair token, clears PC MAC/network details, and stops the lockscreen media service until you scan QR again.",
-            confirmLabel = "Unpair & Clear Token",
+            title = stringResource(R.string.settings_unpair_confirm_title),
+            message = stringResource(R.string.settings_unpair_confirm_msg),
+            confirmLabel = stringResource(R.string.settings_unpair_confirm_btn),
             destructive = true,
             onConfirm = onUnpairConfirm,
             onDismiss = { showUnpairConfirm = false },
@@ -481,7 +692,7 @@ private fun PermissionDotTile(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (ok) "Active" else "Tap to Grant",
+                    text = if (ok) stringResource(R.string.perm_active) else stringResource(R.string.perm_tap_grant),
                     color = dotColor,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,

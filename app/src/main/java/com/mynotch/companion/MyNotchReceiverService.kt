@@ -43,6 +43,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -134,6 +136,7 @@ class MyNotchReceiverService : Service() {
 
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
+    private var udpAnnounceSocket: DatagramSocket? = null
     private val workerPool = Executors.newCachedThreadPool()
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -179,6 +182,10 @@ class MyNotchReceiverService : Service() {
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
                     startPcBatteryMonitor(fast = true, initialDelaySec = 2L)
+                    scheduleIpSync()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    scheduleIpSync()
                 }
             }
         }
@@ -226,10 +233,14 @@ class MyNotchReceiverService : Service() {
         initMediaSession()
         registerScreenWatcher()
         startServerLoop()
+        startUdpAnnounceListener()
         registerNetworkWatcher()
         registerBatteryWatcher()
         registerClipboardMonitors()
         registerScreenshotObserver()
+        if (Prefs.getPairedPc(this) != null) {
+            scheduleIpSync()
+        }
         startPcBatteryMonitor(fast = isScreenInteractive, initialDelaySec = 8L)
     }
 
@@ -249,6 +260,7 @@ class MyNotchReceiverService : Service() {
         activeInstance = null
         running.set(false)
         runCatching { serverSocket?.close() }
+        runCatching { udpAnnounceSocket?.close() }
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(screenStateReceiver) }
         runCatching {
@@ -395,6 +407,17 @@ class MyNotchReceiverService : Service() {
         if (!hasTrack) {
             ms.isActive = false
             nm.cancel(NOTIF_MEDIA_ID)
+            NensNowPlayingWidget.updateCacheAndRefresh(
+                ctx = this,
+                title = "",
+                artist = "",
+                isPlaying = false,
+                hasMedia = false,
+                pcName = st.pcName,
+                isOnline = true,
+                albumArt = null,
+                updateArtFile = true,
+            )
             return
         }
 
@@ -411,6 +434,17 @@ class MyNotchReceiverService : Service() {
             cachedAlbumKey = artKey
             cachedAlbumArt = bmp
         }
+        NensNowPlayingWidget.updateCacheAndRefresh(
+            ctx = this,
+            title = title,
+            artist = artist,
+            isPlaying = playing,
+            hasMedia = true,
+            pcName = st.pcName,
+            isOnline = true,
+            albumArt = cachedAlbumArt,
+            updateArtFile = true,
+        )
 
         val meta = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -505,6 +539,7 @@ class MyNotchReceiverService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -655,10 +690,16 @@ class MyNotchReceiverService : Service() {
     private fun registerNetworkWatcher() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = scheduleIpSync()
+            override fun onAvailable(network: Network) {
+                TransferQueueManager.onNetworkChanged(this@MyNotchReceiverService)
+                scheduleIpSync()
+            }
             override fun onLost(network: Network) = scheduleIpSync()
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = scheduleIpSync()
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleIpSync()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                TransferQueueManager.onNetworkChanged(this@MyNotchReceiverService)
+                scheduleIpSync()
+            }
         }
         netCallback = cb
         val req = NetworkRequest.Builder()
@@ -686,6 +727,50 @@ class MyNotchReceiverService : Service() {
             }, delaysMs[idx], TimeUnit.MILLISECONDS)
         }
         attempt(0)
+    }
+
+    private fun startUdpAnnounceListener() {
+        val listenPort = Prefs.getPairedPc(this)?.localListenPort ?: 47821
+        workerPool.execute {
+            runCatching {
+                val ds = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 2_000
+                    bind(InetSocketAddress(listenPort))
+                }
+                udpAnnounceSocket = ds
+                val buf = ByteArray(1536)
+                while (running.get()) {
+                    try {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        ds.receive(pkt)
+                        val msg = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8).trim()
+                        if (msg.startsWith("MYNOTCH_ANNOUNCE ")) {
+                            val jsonStr = msg.removePrefix("MYNOTCH_ANNOUNCE ").trim()
+                            val o = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
+                            if (o.optBoolean("stream_enc_supported", false)) {
+                                HybridClient.peerStreamEncSupported = true
+                            }
+                            if (Prefs.getPairedPc(this) != null) {
+                                Prefs.updatePcNetworkMetadata(
+                                    this,
+                                    pcName = o.optString("pc_name", ""),
+                                    lanIp = o.optString("lan_ip", ""),
+                                    tailscaleIp = o.optString("tailscale_ip", ""),
+                                    tunnelUrl = o.optString("tunnel_url", ""),
+                                    pcMac = o.optString("pc_mac", ""),
+                                )
+                                sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
+                                scheduleIpSync()
+                            }
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // Poll loop continues cleanly
+                    }
+                }
+            }
+        }
     }
 
     private fun startServerLoop() {
@@ -726,6 +811,7 @@ class MyNotchReceiverService : Service() {
 
             var authBearer = ""
             var contentLen = -1L
+            var hdrFileSize = -1L
             var contentType = ""
             var hdrFileName = ""
             var hdrClipType = ""
@@ -743,6 +829,7 @@ class MyNotchReceiverService : Service() {
                         authBearer = v.trim()
                     }
                     "content-length" -> contentLen = v.toLongOrNull() ?: -1L
+                    "x-file-size" -> hdrFileSize = v.toLongOrNull() ?: -1L
                     "content-type" -> contentType = v.lowercase()
                     "x-file-name" -> hdrFileName = urlDecode(v)
                     "x-clipboard-type" -> hdrClipType = v.lowercase()
@@ -750,15 +837,19 @@ class MyNotchReceiverService : Service() {
                 }
             }
 
-            val cfg = Prefs.getPairedPc(this)
+            val cfg = Prefs.getPairedPcs(this).firstOrNull { constantTimeEquals(authBearer, it.token) }
             val os = s.getOutputStream()
-            if (cfg == null || !constantTimeEquals(authBearer, cfg.token)) {
+            if (cfg == null) {
                 writeJson(os, 401, """{"ok":false,"error":"unauthorized"}""")
                 return
             }
 
             val strictMode = Prefs.isStrictEncryptionEnabled(this)
             HybridClient.strictEncryptionEnabled = strictMode
+            val reqStreamEnc = CryptoHelper.headerHasChunkedStreamEnc(hdrText)
+            if (reqStreamEnc) {
+                HybridClient.peerStreamEncSupported = true
+            }
             val reqEnc = CryptoHelper.parseEncHeadersFromBlock(hdrText)
             if (reqEnc == null && CryptoHelper.headerDeclaresEncV2(hdrText)) {
                 writeJson(os, 400, """{"ok":false,"error":"invalid_enc_v2_headers"}""")
@@ -776,7 +867,8 @@ class MyNotchReceiverService : Service() {
                 }
                 reqAad = CryptoHelper.buildV2Aad(method, pathOnly, tsSecs)
             }
-            if (strictMode && pathOnly != "/upload" && reqEnc?.version != EncProtocolVersion.V2) {
+            val isUploadEncrypted = pathOnly == "/upload" && (reqStreamEnc || reqEnc != null)
+            if (strictMode && !isUploadEncrypted && reqEnc?.version != EncProtocolVersion.V2) {
                 writeJson(
                     os,
                     426,
@@ -804,6 +896,7 @@ class MyNotchReceiverService : Service() {
                     .put("plugged_usb", NetworkHelper.isUsbPlugged(this))
                     .put("enc_supported", true)
                     .put("enc_v2_supported", true)
+                    .put("stream_enc_supported", true)
                 NetworkHelper.batteryPercent(this)?.let { resp.put("battery_pct", it) }
                 Prefs.setLastRouteStatus(this, "Connected · $routeLabel")
                 sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
@@ -1061,16 +1154,43 @@ class MyNotchReceiverService : Service() {
                     acquire(10 * 60 * 1000L)
                 }
                 val notifId = (System.currentTimeMillis() and 0x7FFF_FFFF).toInt().coerceAtLeast(2000)
+                val expectedSize = if (hdrFileSize > 0L) hdrFileSize else contentLen
                 try {
                     val saved = MediaStoreSaver.saveStreamToDownloadsMyNotch(
                         this,
                         rawName,
-                        contentLen,
+                        expectedSize,
                     ) { out ->
-                        MediaStoreSaver.copyFixedOrChunked(inp, out, contentLen) { done ->
-                            if (contentLen > 512_000L) {
-                                val pct = ((done * 100L) / contentLen).toInt().coerceIn(0, 100)
-                                postProgressNotif(notifId, rawName, pct, routeLabel)
+                        if (reqStreamEnc) {
+                            var written = 0L
+                            var lastUi = 0L
+                            while (true) {
+                                val plain = CryptoHelper.readChunkedFrame(inp, encKey) ?: break
+                                if (plain.isNotEmpty()) {
+                                    out.write(plain)
+                                    written += plain.size
+                                    if (expectedSize > 512_000L) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastUi >= 90L) {
+                                            lastUi = now
+                                            val pct = ((written * 100L) / expectedSize).toInt().coerceIn(0, 100)
+                                            postProgressNotif(notifId, rawName, pct, routeLabel)
+                                        }
+                                    }
+                                }
+                            }
+                            written
+                        } else if (reqEnc != null && contentLen in 1L..(64L * 1024L * 1024L)) {
+                            val plain = readMaybeEncryptedBody(inp, contentLen, 64 * 1024 * 1024, reqEnc, reqAad, encKey)
+                                ?: error("Failed decrypting upload body")
+                            out.write(plain)
+                            plain.size.toLong()
+                        } else {
+                            MediaStoreSaver.copyFixedOrChunked(inp, out, contentLen) { done ->
+                                if (contentLen > 512_000L) {
+                                    val pct = ((done * 100L) / contentLen).toInt().coerceIn(0, 100)
+                                    postProgressNotif(notifId, rawName, pct, routeLabel)
+                                }
                             }
                         }
                     }
@@ -1093,9 +1213,9 @@ class MyNotchReceiverService : Service() {
                         .put("saved_as", saved.fileName)
                         .put("bytes", saved.bytesWritten)
                         .toString()
-                    writeJson(os, 200, okJson)
+                    writeJson(os, 200, okJson, respEncCtx)
                 } catch (t: Throwable) {
-                    writeJson(os, 500, JSONObject().put("ok", false).put("error", t.message ?: "error").toString())
+                    writeJson(os, 500, JSONObject().put("ok", false).put("error", t.message ?: "error").toString(), respEncCtx)
                 } finally {
                     runCatching { if (wl?.isHeld == true) wl.release() }
                 }

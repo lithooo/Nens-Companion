@@ -77,11 +77,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mynotch.companion.AppAudioSessionItem
+import com.mynotch.companion.R
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
@@ -148,6 +150,7 @@ fun RemoteScreen(
                     pcName = cfg?.pcName ?: "PC",
                     lastSeenText = state.lastSeenText,
                     hasMac = !cfg?.pcMac.isNullOrBlank(),
+                    isCellularOnly = state.isCellularOnly,
                     wakeInProgress = state.wakeInProgress,
                     wakeStatusMsg = state.wakeStatusMsg,
                     onWakePc = onWakePc,
@@ -169,7 +172,7 @@ fun RemoteScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Remote",
+                                    text = stringResource(R.string.remote_title),
                                     color = NensColors.TextPrimary,
                                     fontSize = 26.sp,
                                     fontWeight = FontWeight.Bold,
@@ -294,7 +297,7 @@ fun RemoteScreen(
                                         }
                                     } else {
                                         NowPlayingHeroContent(
-                                            title = st?.trackTitle?.ifBlank { "No Active Media" } ?: "No Active Media",
+                                            title = st?.trackTitle?.ifBlank { stringResource(R.string.remote_nothing_playing) } ?: stringResource(R.string.remote_nothing_playing),
                                             subtitle = st?.trackArtist?.ifBlank { "Play audio on PC to control here" }
                                                 ?: "Play audio on PC to control here",
                                             albumArt = state.albumArt,
@@ -336,9 +339,9 @@ fun RemoteScreen(
                                     Spacer(Modifier.height(10.dp))
                                     NensPillChip(
                                         label = if (state.pcAudioStreaming) {
-                                            "PC Audio -> Phone · Live (Tap to Stop)"
+                                            stringResource(R.string.remote_listen_pc_on)
                                         } else {
-                                            "Listen to PC Audio on Phone"
+                                            stringResource(R.string.remote_listen_pc_off)
                                         },
                                         selected = state.pcAudioStreaming,
                                         accent = NensColors.AccentEmerald,
@@ -383,7 +386,7 @@ fun RemoteScreen(
                                     )
                                 }
                                 NensPillChip(
-                                    label = if (st?.muted == true) "Muted" else "Mute",
+                                    label = if (st?.muted == true) stringResource(R.string.remote_muted) else stringResource(R.string.remote_mute),
                                     selected = st?.muted == true,
                                     accent = NensColors.AccentRose,
                                     onClick = onToggleMute,
@@ -888,6 +891,7 @@ private fun SmartOfflineRemoteView(
     pcName: String,
     lastSeenText: String,
     hasMac: Boolean,
+    isCellularOnly: Boolean,
     wakeInProgress: Boolean,
     wakeStatusMsg: String?,
     onWakePc: () -> Unit,
@@ -940,6 +944,23 @@ private fun SmartOfflineRemoteView(
                 color = NensColors.TextSecondary,
                 fontSize = 13.sp,
             )
+            if (isCellularOnly) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NensColors.AccentAmber.copy(alpha = 0.14f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "On Cellular data — Wake-on-LAN requires Wi-Fi on the same LAN as your PC (Wi-Fi wakes Sleep S3; Ethernet for Shutdown S5).",
+                        color = NensColors.AccentAmber,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
             if (!wakeStatusMsg.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(

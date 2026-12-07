@@ -2,4 +2,123 @@
 <resources>
     <string name="app_name">Nens Companion</string>
     <string name="accessibility_clip_desc">Automatically syncs copied text, links, or images from your phone clipboard directly to your paired Nens PC.</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_remote">Remote</string>
+    <string name="nav_trackpad">Trackpad</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Language Card -->
+    <string name="settings_language_title">Language / اللغة</string>
+    <string name="settings_language_subtitle">Switch app interface between English and Arabic with automatic RTL mirroring.</string>
+    <string name="lang_english">English</string>
+    <string name="lang_arabic">العربية</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Permissions, AES-256-GCM v2 Security &amp; Diagnostics</string>
+    <string name="settings_perms_title">Permissions Health</string>
+    <string name="settings_perms_subtitle">Tap any tile to grant or verify Android system access.</string>
+    <string name="perm_notifications">Notifications</string>
+    <string name="perm_clipboard_sync">Clipboard Sync</string>
+    <string name="perm_battery_unrestricted">Battery Unrestricted</string>
+    <string name="perm_gallery">Gallery</string>
+    <string name="perm_active">Active</string>
+    <string name="perm_tap_grant">Tap to Grant</string>
+    <string name="perm_grant_overlay">Grant Display Over Apps (Overlay Fallback)</string>
+    <string name="perm_read_logs_ok">Optional ADB READ_LOGS: Granted</string>
+    <string name="perm_read_logs_missing">Optional ADB READ_LOGS: Not set</string>
+    <string name="perm_copy_adb">Copy ADB Cmd</string>
+
+    <string name="settings_security_title">Security &amp; Connection</string>
+    <string name="settings_strict_aes_title">Strict AES-256-GCM Only</string>
+    <string name="settings_strict_aes_sub">Require v2 AAD + timestamp verification; reject plain or v1 LAN payloads</string>
+    <string name="settings_auto_clip_title">Auto Clipboard Sync</string>
+    <string name="settings_auto_clip_sub">Push copied phone text &amp; images automatically</string>
+    <string name="settings_auto_shot_title">Auto Screenshot Sync</string>
+    <string name="settings_auto_shot_sub">Push new phone screenshots to PC Shelf</string>
+    <string name="settings_notif_fwd_title">Notification Forwarding</string>
+    <string name="settings_notif_fwd_sub">Mirror phone alerts &amp; inline Quick Reply to Windows Notch</string>
+    <string name="settings_muted_apps_fmt">Muted Apps (%1$d)</string>
+    <string name="settings_pc_battery_title">PC Battery Alerts</string>
+    <string name="settings_pc_battery_sub">Notify when Windows laptop drops below 15%% or hits 100%%</string>
+    <string name="settings_trackpad_sens">Trackpad Sensitivity</string>
+    <string name="settings_paired_pcs_fmt">Paired PCs (%1$d)</string>
+    <string name="settings_pair_qr">+ Pair PC (QR)</string>
+    <string name="settings_scan_qr">Scan QR</string>
+    <string name="settings_unpair_all">Unpair All</string>
+    <string name="settings_unpair_confirm_title">Unpair &amp; Clear Token?</string>
+    <string name="settings_unpair_confirm_msg">This removes the stored 256-bit pair token, clears PC MAC/network details, and stops the background listener.</string>
+    <string name="settings_unpair_confirm_btn">Unpair &amp; Clear Token</string>
+    <string name="settings_updates_title">App Updates</string>
+    <string name="settings_updates_sub">Check GitHub Releases for the latest signed Nens Companion APK.</string>
+    <string name="settings_updates_checking">Checking...</string>
+    <string name="settings_updates_check">Check for Updates</string>
+    <string name="settings_updates_install_fmt">Install %1$s</string>
+    <string name="settings_test_lab_title">AES-GCM Test Lab (6 Tools)</string>
+    <string name="settings_test_lab_sub">Live encrypted diagnostics against PC</string>
+
+    <!-- Home Screen -->
+    <string name="home_title">Nens</string>
+    <string name="home_online">Online</string>
+    <string name="home_offline">Offline</string>
+    <string name="home_unpaired">Unpaired</string>
+    <string name="home_scan_qr_pair">Scan QR to Pair</string>
+    <string name="home_quick_actions">Quick Actions</string>
+    <string name="home_recent_transfers">Recent Transfers</string>
+    <string name="home_clear">Clear</string>
+    <string name="home_save">Save</string>
+    <string name="home_share">Share</string>
+    <string name="home_close">Close</string>
+    <string name="action_pc_files">PC Files</string>
+    <string name="action_pc_files_sub">Thumbs &amp; Search</string>
+    <string name="action_clipboard">PC Clipboard</string>
+    <string name="action_clipboard_sub">Last 15 items</string>
+    <string name="action_focus_mixer">Focus Mixer</string>
+    <string name="action_focus_mixer_sub">Timer &amp; 9 sounds</string>
+    <string name="action_scan_doc">Scan Doc -> PDF</string>
+    <string name="action_scan_doc_sub">Multi-page A4</string>
+    <string name="action_webcam">Wireless Cam</string>
+    <string name="action_webcam_sub">Stream to Mirror</string>
+    <string name="action_voice_memo">Voice Memo</string>
+    <string name="action_voice_memo_sub">Audio -> Shelf</string>
+    <string name="action_screenshot">Quick Screenshot</string>
+    <string name="action_screenshot_sub">Full-res PC grab</string>
+    <string name="action_send_files">Send Files</string>
+    <string name="action_send_files_sub">Pick to PC</string>
+    <string name="action_push_clip">Push Clipboard</string>
+    <string name="action_push_clip_sub">Phone -> PC</string>
+    <string name="action_live_pad">Live Screen &amp; Pad</string>
+    <string name="action_live_pad_sub">Fullscreen control</string>
+
+    <!-- Remote Screen -->
+    <string name="remote_title">Remote Control</string>
+    <string name="remote_nothing_playing">Nothing Playing</string>
+    <string name="remote_listen_pc_on">Listening</string>
+    <string name="remote_listen_pc_off">PC Audio</string>
+    <string name="remote_muted">Muted</string>
+    <string name="remote_mute">Mute</string>
+    <string name="remote_scan">Scan</string>
+    <string name="remote_sync">Sync</string>
+
+    <!-- Trackpad Screen -->
+    <string name="trackpad_title">Trackpad</string>
+    <string name="trackpad_fullscreen">Fullscreen</string>
+    <string name="trackpad_keyboard">Keyboard</string>
+
+    <!-- Standalone Activity Titles -->
+    <string name="activity_pc_files">PC Files</string>
+    <string name="activity_clipboard_history">PC Clipboard History</string>
+    <string name="activity_focus_mixer">Focus &amp; Ambience</string>
+    <string name="activity_camera">Document Scanner</string>
+    <string name="activity_webcam">Wireless Webcam</string>
+    <string name="activity_qr_scan">Pair with Nens PC</string>
+    <string name="activity_voice_memo">Voice Memo</string>
+
+    <!-- Quick Settings Tiles -->
+    <string name="tile_push_clipboard">Push Clipboard</string>
+    <string name="tile_pc_screenshot">PC Screenshot</string>
+    <string name="tile_trackpad">PC Trackpad</string>
+    <string name="tile_focus_mode">Nens Focus</string>
 </resources>

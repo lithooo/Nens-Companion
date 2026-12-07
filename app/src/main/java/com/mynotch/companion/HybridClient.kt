@@ -35,6 +35,12 @@ data class HybridEndpoint(
     fun hostHeader(): String = if (isHttps && port == 443) host else "$host:$port"
 }
 
+data class AudioStreamHandle(
+    val socket: Socket,
+    val input: InputStream,
+    val isAdpcm48: Boolean,
+)
+
 data class MediaSessionItem(
     val sessionId: String,
     val appLabel: String,
@@ -159,6 +165,9 @@ object HybridClient {
 
     @Volatile
     var lastResponseUsedV2: Boolean = false
+
+    @Volatile
+    var peerStreamEncSupported: Boolean = false
 
     @Volatile
     private var cachedAppCtx: Context? = null
@@ -372,7 +381,28 @@ object HybridClient {
         uri: Uri,
         continuityTarget: String? = null,
         onProgress: (Long, Long, String) -> Unit,
+    ): TransferRecord = sendUriToPc(
+        ctx = ctx,
+        cfg = cfg,
+        uri = uri,
+        continuityTarget = continuityTarget,
+        cancelFlag = null,
+        activeSocketRef = null,
+        onProgress = onProgress,
+    )
+
+    fun sendUriToPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        uri: Uri,
+        continuityTarget: String? = null,
+        cancelFlag: AtomicBoolean?,
+        activeSocketRef: AtomicReference<Socket?>?,
+        onProgress: (Long, Long, String) -> Unit,
     ): TransferRecord {
+        if (cancelFlag?.get() == true) {
+            throw java.util.concurrent.CancellationException("Transfer cancelled")
+        }
         val (rawName, probedSize) = resolveUriMeta(ctx, uri)
         val totalBytes = if (probedSize >= 0L) probedSize else run {
             ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
@@ -380,7 +410,17 @@ object HybridClient {
         val input: InputStream = ctx.contentResolver.openInputStream(uri)
             ?: error("Cannot open selected item for reading")
         return input.use { inp ->
-            sendStreamToPc(ctx, cfg, rawName, totalBytes, inp, continuityTarget, onProgress)
+            sendStreamToPc(
+                ctx = ctx,
+                cfg = cfg,
+                fileName = rawName,
+                knownSize = totalBytes,
+                input = inp,
+                continuityTarget = continuityTarget,
+                cancelFlag = cancelFlag,
+                activeSocketRef = activeSocketRef,
+                onProgress = onProgress,
+            )
         }
     }
 
@@ -392,7 +432,41 @@ object HybridClient {
         input: InputStream,
         continuityTarget: String? = null,
         onProgress: (Long, Long, String) -> Unit,
+    ): TransferRecord = sendStreamToPc(
+        ctx = ctx,
+        cfg = cfg,
+        fileName = fileName,
+        knownSize = knownSize,
+        input = input,
+        continuityTarget = continuityTarget,
+        cancelFlag = null,
+        activeSocketRef = null,
+        onProgress = onProgress,
+    )
+
+    fun sendStreamToPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        fileName: String,
+        knownSize: Long,
+        input: InputStream,
+        continuityTarget: String? = null,
+        cancelFlag: AtomicBoolean?,
+        activeSocketRef: AtomicReference<Socket?>?,
+        onProgress: (Long, Long, String) -> Unit,
     ): TransferRecord {
+        if (cancelFlag?.get() == true) {
+            throw java.util.concurrent.CancellationException("Transfer cancelled")
+        }
+        if (!peerStreamEncSupported) {
+            runCatching { sendHello(ctx, cfg, isPair = false) }
+        }
+        if (cancelFlag?.get() == true) {
+            throw java.util.concurrent.CancellationException("Transfer cancelled")
+        }
+        val useStreamEnc = peerStreamEncSupported || strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
+        val encKey = if (useStreamEnc) CryptoHelper.deriveKey(cfg.token) else null
+
         val encName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
         val encPhone = URLEncoder.encode(NetworkHelper.deviceName(ctx), "UTF-8").replace("+", "%20")
         val bat = NetworkHelper.batteryPercent(ctx)
@@ -400,69 +474,98 @@ object HybridClient {
         val targetQ = if (!continuityTarget.isNullOrBlank()) "&continuity_target=$continuityTarget" else ""
 
         val (sock, ep) = connectToPc(cfg, ctx)
-        sock.use { s ->
-            val os = BufferedOutputStream(s.getOutputStream(), 65_536)
-            val useChunked = knownSize < 0L
-            val hdr = buildString {
-                append("POST /upload?name=$encName$targetQ HTTP/1.1\r\n")
-                append("Host: ${ep.hostHeader()}\r\n")
-                append("Authorization: Bearer ${cfg.token}\r\n")
-                append("X-File-Name: $encName\r\n")
-                append("X-Phone-Name: $encPhone\r\n")
-                if (bat != null) append("X-Battery-Pct: $bat\r\n")
-                append("X-Battery-Charging: $chg\r\n")
-                if (!continuityTarget.isNullOrBlank()) append("X-Continuity-Target: $continuityTarget\r\n")
-                append("Content-Type: application/octet-stream\r\n")
-                if (useChunked) {
-                    append("Transfer-Encoding: chunked\r\n")
-                } else {
-                    append("Content-Length: $knownSize\r\n")
+        activeSocketRef?.set(sock)
+        try {
+            sock.use { s ->
+                val os = BufferedOutputStream(s.getOutputStream(), 65_536)
+                val useChunked = !useStreamEnc && knownSize < 0L
+                val hdr = buildString {
+                    append("POST /upload?name=$encName$targetQ HTTP/1.1\r\n")
+                    append("Host: ${ep.hostHeader()}\r\n")
+                    append("Authorization: Bearer ${cfg.token}\r\n")
+                    append("X-File-Name: $encName\r\n")
+                    if (knownSize >= 0L) append("X-File-Size: $knownSize\r\n")
+                    append("X-Phone-Name: $encPhone\r\n")
+                    if (bat != null) append("X-Battery-Pct: $bat\r\n")
+                    append("X-Battery-Charging: $chg\r\n")
+                    if (!continuityTarget.isNullOrBlank()) append("X-Continuity-Target: $continuityTarget\r\n")
+                    append("Content-Type: application/octet-stream\r\n")
+                    if (useStreamEnc && encKey != null) {
+                        val ts = CryptoHelper.currentUnixSecs()
+                        val aad = CryptoHelper.buildV2Aad("POST", "/upload", ts)
+                        val (nonce, _) = CryptoHelper.encryptWithAad(encKey, ByteArray(0), aad)
+                        append("X-Nens-Stream-Enc: ${CryptoHelper.STREAM_ENC_HEADER_VALUE}\r\n")
+                        append("X-Nens-Enc: aes256gcm-v2\r\n")
+                        append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                        append("X-Nens-Ts: $ts\r\n")
+                    } else if (useChunked) {
+                        append("Transfer-Encoding: chunked\r\n")
+                    } else {
+                        append("Content-Length: $knownSize\r\n")
+                    }
+                    append("Connection: close\r\n\r\n")
                 }
-                append("Connection: close\r\n\r\n")
-            }
-            os.write(hdr.toByteArray(Charsets.UTF_8))
+                os.write(hdr.toByteArray(Charsets.UTF_8))
 
-            val buf = ByteArray(65_536)
-            var sent = 0L
-            var lastUi = 0L
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                if (useChunked) {
-                    os.write("${n.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
-                    os.write(buf, 0, n)
-                    os.write("\r\n".toByteArray(Charsets.US_ASCII))
-                } else {
-                    os.write(buf, 0, n)
+                val buf = ByteArray(65_536)
+                var sent = 0L
+                var lastUi = 0L
+                onProgress(0L, knownSize.coerceAtLeast(0L), ep.routeLabel)
+                while (true) {
+                    if (cancelFlag?.get() == true) {
+                        throw java.util.concurrent.CancellationException("Transfer cancelled")
+                    }
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    if (cancelFlag?.get() == true) {
+                        throw java.util.concurrent.CancellationException("Transfer cancelled")
+                    }
+                    if (useStreamEnc && encKey != null) {
+                        CryptoHelper.writeChunkedFrame(os, encKey, buf, 0, n)
+                    } else if (useChunked) {
+                        os.write("${n.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+                        os.write(buf, 0, n)
+                        os.write("\r\n".toByteArray(Charsets.US_ASCII))
+                    } else {
+                        os.write(buf, 0, n)
+                    }
+                    sent += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastUi >= 90L) {
+                        lastUi = now
+                        onProgress(sent, knownSize.coerceAtLeast(sent), ep.routeLabel)
+                    }
                 }
-                sent += n
-                val now = System.currentTimeMillis()
-                if (now - lastUi >= 90L) {
-                    lastUi = now
-                    onProgress(sent, knownSize.coerceAtLeast(sent), ep.routeLabel)
+                if (cancelFlag?.get() == true) {
+                    throw java.util.concurrent.CancellationException("Transfer cancelled")
                 }
-            }
-            if (useChunked) {
-                os.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
-            }
-            os.flush()
-            onProgress(sent, knownSize.coerceAtLeast(sent), ep.routeLabel)
+                if (useStreamEnc) {
+                    CryptoHelper.writeChunkedEof(os)
+                } else if (useChunked) {
+                    os.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                }
+                os.flush()
+                onProgress(sent, knownSize.coerceAtLeast(sent), ep.routeLabel)
 
-            val resp = s.getInputStream().bufferedReader().readText()
-            val statusLine = resp.lineSequence().firstOrNull().orEmpty()
-            if (!statusLine.contains(" 200 ")) {
-                error("PC rejected upload: $statusLine")
+                val respHdr = readHeaderBlock(s.getInputStream()) ?: ""
+                val status = parseHttpStatusCode(respHdr)
+                if (status !in 200..299) {
+                    val statusLine = respHdr.lineSequence().firstOrNull().orEmpty()
+                    error("PC rejected upload: $statusLine")
+                }
+                val rec = TransferRecord(
+                    direction = "Phone -> PC",
+                    fileName = fileName,
+                    bytes = sent,
+                    route = ep.routeLabel,
+                    timestampMs = System.currentTimeMillis(),
+                )
+                Prefs.appendHistory(ctx, rec)
+                Prefs.setLastRouteStatus(ctx, "Connected · ${ep.routeLabel}")
+                return rec
             }
-            val rec = TransferRecord(
-                direction = "Phone -> PC",
-                fileName = fileName,
-                bytes = sent,
-                route = ep.routeLabel,
-                timestampMs = System.currentTimeMillis(),
-            )
-            Prefs.appendHistory(ctx, rec)
-            Prefs.setLastRouteStatus(ctx, "Connected · ${ep.routeLabel}")
-            return rec
+        } finally {
+            activeSocketRef?.compareAndSet(sock, null)
         }
     }
 
@@ -603,6 +706,12 @@ object HybridClient {
                     }
                     lastResponseUsedV2 = false
                     rawBytes
+                }
+            }
+            if (plainBytes.size <= 32_768) {
+                val previewTxt = runCatching { plainBytes.toString(Charsets.UTF_8) }.getOrNull()
+                if (previewTxt != null && previewTxt.contains("\"stream_enc_supported\":true")) {
+                    peerStreamEncSupported = true
                 }
             }
             return Triple(status, plainBytes, ep.routeLabel)
@@ -986,8 +1095,30 @@ object HybridClient {
         entry: PcFileEntry,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Pair<Uri?, String> {
+        val wantEnc = peerStreamEncSupported || strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
+        return try {
+            downloadPcFileOnce(ctx, cfg, root, entry, wantEnc, onProgress)
+        } catch (err: Throwable) {
+            if (!wantEnc && (err.message?.contains(" 426 ") == true)) {
+                peerStreamEncSupported = true
+                downloadPcFileOnce(ctx, cfg, root, entry, true, onProgress)
+            } else {
+                throw err
+            }
+        }
+    }
+
+    private fun downloadPcFileOnce(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        entry: PcFileEntry,
+        useStreamEnc: Boolean,
+        onProgress: (Long, Long) -> Unit,
+    ): Pair<Uri?, String> {
         val encRoot = URLEncoder.encode(root, "UTF-8")
         val encPath = URLEncoder.encode(entry.relPath, "UTF-8").replace("+", "%20")
+        val encKey = CryptoHelper.deriveKey(cfg.token)
         val (sock, ep) = connectToPc(cfg, ctx)
         sock.use { s ->
             s.soTimeout = 60_000
@@ -995,23 +1126,49 @@ object HybridClient {
                 append("GET /remote/file?root=$encRoot&path=$encPath HTTP/1.1\r\n")
                 append("Host: ${ep.hostHeader()}\r\n")
                 append("Authorization: Bearer ${cfg.token}\r\n")
+                if (useStreamEnc) {
+                    val ts = CryptoHelper.currentUnixSecs()
+                    val aad = CryptoHelper.buildV2Aad("GET", "/remote/file", ts)
+                    val (nonce, _) = CryptoHelper.encryptWithAad(encKey, ByteArray(0), aad)
+                    append("X-Nens-Stream-Enc: ${CryptoHelper.STREAM_ENC_HEADER_VALUE}\r\n")
+                    append("X-Nens-Enc: aes256gcm-v2\r\n")
+                    append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                    append("X-Nens-Ts: $ts\r\n")
+                }
                 append("Connection: close\r\n\r\n")
             }.toByteArray(Charsets.UTF_8)
             val os = BufferedOutputStream(s.getOutputStream(), 8_192)
             os.write(hdr)
             os.flush()
 
-            val inp = s.getInputStream().buffered(65_536)
-            val initHdr = readHeaderBlock(inp) ?: error("No file response headers")
-            val statusLine = initHdr.lineSequence().firstOrNull().orEmpty()
-            if (!statusLine.contains(" 200 ")) {
+            val rawInp = s.getInputStream().buffered(65_536)
+            val initHdr = readHeaderBlock(rawInp) ?: error("No file response headers")
+            val status = parseHttpStatusCode(initHdr)
+            if (status != 200) {
+                val statusLine = initHdr.lineSequence().firstOrNull().orEmpty()
                 error("PC file download rejected: $statusLine")
+            }
+            val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
+            if (respChunked) peerStreamEncSupported = true
+            val strict = strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
+            if (strict && !respChunked) {
+                throw java.io.IOException("Strict AES-256-GCM chunked stream required for downloads")
+            }
+            val inp: InputStream = if (respChunked) {
+                CryptoHelper.ChunkedAesGcmInputStream(rawInp, encKey)
+            } else {
+                rawInp
             }
             var contentLen = entry.size
             for (line in initHdr.lines()) {
                 val col = line.indexOf(':')
-                if (col > 0 && line.substring(0, col).trim().equals("content-length", ignoreCase = true)) {
-                    contentLen = line.substring(col + 1).trim().toLongOrNull() ?: entry.size
+                if (col > 0) {
+                    val hk = line.substring(0, col).trim()
+                    if (hk.equals("content-length", ignoreCase = true) ||
+                        hk.equals("x-nens-unencrypted-size", ignoreCase = true)
+                    ) {
+                        contentLen = line.substring(col + 1).trim().toLongOrNull() ?: entry.size
+                    }
                 }
             }
 
@@ -1189,30 +1346,67 @@ object HybridClient {
     ) {
         var sock: Socket? = null
         try {
-            val (s, ep) = connectToPc(cfg)
-            sock = s
-            activeSocketRef?.set(s)
-            if (stopFlag.get()) {
-                runCatching { s.close() }
-                return
-            }
-            s.soTimeout = 10_000
+            var wantStreamEnc = peerStreamEncSupported || strictEncryptionEnabled
+            val encKey = CryptoHelper.deriveKey(cfg.token)
             val path = "/remote/screen?monitor=$monitorIndex&quality=${quality.coerceIn(25, 92)}&fps=${fps.coerceIn(3, 30)}&w=${widthPx.coerceIn(320, 1920)}"
-            val hdr = buildString {
-                append("GET $path HTTP/1.1\r\n")
-                append("Host: ${ep.hostHeader()}\r\n")
-                append("Authorization: Bearer ${cfg.token}\r\n")
-                append("Connection: close\r\n\r\n")
-            }.toByteArray(Charsets.UTF_8)
-            val os = s.getOutputStream()
-            os.write(hdr)
-            os.flush()
 
-            val inp = s.getInputStream().buffered(65_536)
-            // Skip HTTP status + response headers
-            val initHdr = readHeaderBlock(inp) ?: error("No stream response")
-            if (!initHdr.lineSequence().firstOrNull().orEmpty().contains(" 200 ")) {
-                error("Stream rejected: ${initHdr.lineSequence().firstOrNull().orEmpty()}")
+            var initHdr = ""
+            var rawInp: InputStream? = null
+            for (attempt in 0..1) {
+                val (s, ep) = connectToPc(cfg)
+                sock = s
+                activeSocketRef?.set(s)
+                if (stopFlag.get()) {
+                    runCatching { s.close() }
+                    return
+                }
+                s.soTimeout = 10_000
+                val hdr = buildString {
+                    append("GET $path HTTP/1.1\r\n")
+                    append("Host: ${ep.hostHeader()}\r\n")
+                    append("Authorization: Bearer ${cfg.token}\r\n")
+                    if (wantStreamEnc) {
+                        val ts = CryptoHelper.currentUnixSecs()
+                        val aad = CryptoHelper.buildV2Aad("GET", "/remote/screen", ts)
+                        val (nonce, _) = CryptoHelper.encryptWithAad(encKey, ByteArray(0), aad)
+                        append("X-Nens-Stream-Enc: ${CryptoHelper.STREAM_ENC_HEADER_VALUE}\r\n")
+                        append("X-Nens-Enc: aes256gcm-v2\r\n")
+                        append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                        append("X-Nens-Ts: $ts\r\n")
+                    }
+                    append("Connection: close\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                val os = s.getOutputStream()
+                os.write(hdr)
+                os.flush()
+
+                val bufInp = s.getInputStream().buffered(65_536)
+                val hdrBlock = readHeaderBlock(bufInp) ?: error("No stream response")
+                val code = parseHttpStatusCode(hdrBlock)
+                if (code == 426 && !wantStreamEnc && attempt == 0) {
+                    peerStreamEncSupported = true
+                    wantStreamEnc = true
+                    runCatching { s.close() }
+                    sock = null
+                    continue
+                }
+                if (code != 200) {
+                    error("Stream rejected: ${hdrBlock.lineSequence().firstOrNull().orEmpty()}")
+                }
+                initHdr = hdrBlock
+                rawInp = bufInp
+                break
+            }
+            val respStream = rawInp ?: error("No stream response")
+            val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
+            if (respChunked) peerStreamEncSupported = true
+            if (strictEncryptionEnabled && !respChunked) {
+                error("Strict AES-256-GCM chunked stream required for screen stream")
+            }
+            val inp: InputStream = if (respChunked) {
+                CryptoHelper.ChunkedAesGcmInputStream(respStream, encKey)
+            } else {
+                respStream
             }
             val jpegBuf = ByteArrayOutputStream(131_072)
             while (!stopFlag.get()) {
@@ -1453,28 +1647,62 @@ object HybridClient {
         if (status != 200) error("Webcam frame rejected: HTTP $status")
     }
 
-    fun openAudioStream(cfg: PairedPcConfig): Pair<Socket, InputStream> {
-        val (s, ep) = connectToPc(cfg)
-        s.soTimeout = 5_000
-        val hdr = buildString {
-            append("GET /remote/audio/stream HTTP/1.1\r\n")
-            append("Host: ${ep.hostHeader()}\r\n")
-            append("Authorization: Bearer ${cfg.token}\r\n")
-            append("Connection: close\r\n\r\n")
-        }.toByteArray(Charsets.UTF_8)
-        val os = s.getOutputStream()
-        os.write(hdr)
-        os.flush()
-        val inp = s.getInputStream().buffered(8_192)
-        val initHdr = readHeaderBlock(inp) ?: run {
-            runCatching { s.close() }
-            error("No audio stream headers")
+    fun openAudioStream(cfg: PairedPcConfig): AudioStreamHandle {
+        var wantStreamEnc = peerStreamEncSupported || strictEncryptionEnabled
+        val encKey = CryptoHelper.deriveKey(cfg.token)
+        for (attempt in 0..1) {
+            val (s, ep) = connectToPc(cfg)
+            s.soTimeout = 5_000
+            val hdr = buildString {
+                append("GET /remote/audio/stream?codec=adpcm48 HTTP/1.1\r\n")
+                append("Host: ${ep.hostHeader()}\r\n")
+                append("Authorization: Bearer ${cfg.token}\r\n")
+                if (wantStreamEnc) {
+                    val ts = CryptoHelper.currentUnixSecs()
+                    val aad = CryptoHelper.buildV2Aad("GET", "/remote/audio/stream", ts)
+                    val (nonce, _) = CryptoHelper.encryptWithAad(encKey, ByteArray(0), aad)
+                    append("X-Nens-Stream-Enc: ${CryptoHelper.STREAM_ENC_HEADER_VALUE}\r\n")
+                    append("X-Nens-Enc: aes256gcm-v2\r\n")
+                    append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                    append("X-Nens-Ts: $ts\r\n")
+                }
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.UTF_8)
+            val os = s.getOutputStream()
+            os.write(hdr)
+            os.flush()
+            val rawInp = s.getInputStream().buffered(8_192)
+            val initHdr = readHeaderBlock(rawInp) ?: run {
+                runCatching { s.close() }
+                error("No audio stream headers")
+            }
+            val code = parseHttpStatusCode(initHdr)
+            if (code == 426 && !wantStreamEnc && attempt == 0) {
+                peerStreamEncSupported = true
+                wantStreamEnc = true
+                runCatching { s.close() }
+                continue
+            }
+            if (code != 200) {
+                runCatching { s.close() }
+                error("Audio stream rejected: ${initHdr.lineSequence().firstOrNull().orEmpty()}")
+            }
+            val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
+            if (respChunked) peerStreamEncSupported = true
+            if (strictEncryptionEnabled && !respChunked) {
+                runCatching { s.close() }
+                error("Strict AES-256-GCM chunked stream required for audio stream")
+            }
+            val isAdpcm48 = initHdr.contains("adpcm48", ignoreCase = true) ||
+                initHdr.contains("audio/nens-adpcm", ignoreCase = true)
+            val outStream: InputStream = if (respChunked) {
+                CryptoHelper.ChunkedAesGcmInputStream(rawInp, encKey)
+            } else {
+                rawInp
+            }
+            return AudioStreamHandle(socket = s, input = outStream, isAdpcm48 = isAdpcm48)
         }
-        if (parseHttpStatusCode(initHdr) != 200) {
-            runCatching { s.close() }
-            error("Audio stream rejected: ${initHdr.lineSequence().firstOrNull().orEmpty()}")
-        }
-        return s to inp
+        error("Audio stream failed")
     }
 
     private fun readHeaderBlock(inp: InputStream): String? {

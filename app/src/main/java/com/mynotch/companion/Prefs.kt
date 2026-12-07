@@ -29,6 +29,8 @@ data class TransferRecord(
 object Prefs {
     private const val PREF_NAME = "mynotch_companion_prefs"
     private const val KEY_PC_JSON = "paired_pc_json"
+    private const val KEY_PAIRED_PCS_JSON = "paired_pcs_list_json"
+    private const val KEY_ACTIVE_PC_TOKEN = "active_paired_pc_token"
     private const val KEY_HISTORY = "transfer_history_json"
     private const val KEY_LAST_ROUTE = "last_route_status"
     private const val KEY_NOTIF_FORWARD = "notif_forward_enabled"
@@ -47,11 +49,11 @@ object Prefs {
     private const val KEY_PC_BATTERY_ALERTS = "pc_battery_alerts_enabled"
     private const val KEY_LAST_SEEN_PC_MS = "last_seen_pc_epoch_ms"
     private const val KEY_STRICT_ENCRYPTION = "strict_encryption_enabled"
+    private const val KEY_APP_LANGUAGE = "app_language"
 
-    @SuppressLint("ApplySharedPref")
-    fun savePairedPc(ctx: Context, cfg: PairedPcConfig) {
+    private fun serializePc(cfg: PairedPcConfig): JSONObject {
         val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
-        val obj = JSONObject()
+        return JSONObject()
             .put("pc_name", cfg.pcName)
             .put("lan_ip", cfg.pcLanIp)
             .put("tailscale_ip", cfg.pcTailscaleIp)
@@ -60,30 +62,105 @@ object Prefs {
             .put("local_listen_port", cfg.localListenPort)
             .put("tunnel_url", cfg.pcTunnelUrl)
             .put("pc_mac", normMac)
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_PC_JSON, obj.toString())
-            .commit()
+    }
+
+    private fun parsePc(o: JSONObject): PairedPcConfig? {
+        val tok = o.optString("token", "")
+        if (tok.isBlank()) return null
+        return PairedPcConfig(
+            pcName = o.optString("pc_name", "PC").ifBlank { "PC" },
+            pcLanIp = o.optString("lan_ip", ""),
+            pcTailscaleIp = o.optString("tailscale_ip", ""),
+            pcPort = o.optInt("port", 47821).coerceIn(1024, 65535),
+            token = tok,
+            localListenPort = o.optInt("local_listen_port", 47821).coerceIn(1024, 65535),
+            pcTunnelUrl = o.optString("tunnel_url", ""),
+            pcMac = WakeOnLanHelper.normalizeMac(o.optString("pc_mac", "")) ?: "",
+        )
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private fun persistPcListAndActive(ctx: Context, list: List<PairedPcConfig>, activeToken: String?) {
+        val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val arr = JSONArray()
+        list.forEach { arr.put(serializePc(it)) }
+        val active = list.firstOrNull { it.token == activeToken } ?: list.firstOrNull()
+        val ed = sp.edit().putString(KEY_PAIRED_PCS_JSON, arr.toString())
+        if (active != null) {
+            ed.putString(KEY_ACTIVE_PC_TOKEN, active.token)
+            ed.putString(KEY_PC_JSON, serializePc(active).toString())
+        } else {
+            ed.remove(KEY_ACTIVE_PC_TOKEN)
+            ed.remove(KEY_PC_JSON)
+        }
+        ed.commit()
+    }
+
+    fun getPairedPcs(ctx: Context): List<PairedPcConfig> {
+        val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val rawArr = sp.getString(KEY_PAIRED_PCS_JSON, null)
+        if (!rawArr.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = JSONArray(rawArr)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let(::parsePc)?.let(::add)
+                    }
+                }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        // Migrate legacy single paired_pc_json automatically
+        val legacyRaw = sp.getString(KEY_PC_JSON, null) ?: return emptyList()
+        val legacy = runCatching { parsePc(JSONObject(legacyRaw)) }.getOrNull() ?: return emptyList()
+        persistPcListAndActive(ctx, listOf(legacy), legacy.token)
+        return listOf(legacy)
+    }
+
+    @SuppressLint("ApplySharedPref")
+    fun savePairedPc(ctx: Context, cfg: PairedPcConfig) {
+        val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
+        val normalized = cfg.copy(pcMac = normMac)
+        val list = getPairedPcs(ctx).toMutableList()
+        val idx = list.indexOfFirst { existing ->
+            existing.token == normalized.token ||
+                (normMac.isNotEmpty() && existing.pcMac.equals(normMac, ignoreCase = true))
+        }
+        if (idx >= 0) {
+            list[idx] = normalized
+        } else {
+            list.add(normalized)
+        }
+        persistPcListAndActive(ctx, list, normalized.token)
     }
 
     fun getPairedPc(ctx: Context): PairedPcConfig? {
-        val raw = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_PC_JSON, null) ?: return null
-        return runCatching {
-            val o = JSONObject(raw)
-            val tok = o.optString("token", "")
-            if (tok.isBlank()) return null
-            PairedPcConfig(
-                pcName = o.optString("pc_name", "PC").ifBlank { "PC" },
-                pcLanIp = o.optString("lan_ip", ""),
-                pcTailscaleIp = o.optString("tailscale_ip", ""),
-                pcPort = o.optInt("port", 47821).coerceIn(1024, 65535),
-                token = tok,
-                localListenPort = o.optInt("local_listen_port", 47821).coerceIn(1024, 65535),
-                pcTunnelUrl = o.optString("tunnel_url", ""),
-                pcMac = WakeOnLanHelper.normalizeMac(o.optString("pc_mac", "")) ?: "",
-            )
-        }.getOrNull()
+        val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val list = getPairedPcs(ctx)
+        if (list.isEmpty()) return null
+        val activeTok = sp.getString(KEY_ACTIVE_PC_TOKEN, null)
+        return list.firstOrNull { it.token == activeTok } ?: list.first()
+    }
+
+    fun setActivePc(ctx: Context, token: String): PairedPcConfig? {
+        val list = getPairedPcs(ctx)
+        val match = list.firstOrNull { it.token == token } ?: return null
+        persistPcListAndActive(ctx, list, match.token)
+        return match
+    }
+
+    fun removePairedPc(ctx: Context, token: String): PairedPcConfig? {
+        val list = getPairedPcs(ctx).filterNot { it.token == token }
+        val next = list.firstOrNull()
+        persistPcListAndActive(ctx, list, next?.token)
+        if (next == null) {
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_LAST_ROUTE)
+                .remove(KEY_LAST_SEEN_PC_MS)
+                .commit()
+        }
+        return next
     }
 
     @SuppressLint("ApplySharedPref")
@@ -91,6 +168,8 @@ object Prefs {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_PC_JSON)
+            .remove(KEY_PAIRED_PCS_JSON)
+            .remove(KEY_ACTIVE_PC_TOKEN)
             .remove(KEY_LAST_ROUTE)
             .remove(KEY_LAST_SEEN_PC_MS)
             .commit()
@@ -380,6 +459,22 @@ object Prefs {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_STRICT_ENCRYPTION, enabled)
+            .apply()
+    }
+
+    fun getAppLanguage(ctx: Context): String {
+        val raw = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_APP_LANGUAGE, "en")
+            ?.trim()
+            ?.lowercase()
+        return if (raw == "ar") "ar" else "en"
+    }
+
+    fun setAppLanguage(ctx: Context, lang: String) {
+        val norm = if (lang.trim().lowercase() == "ar") "ar" else "en"
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_APP_LANGUAGE, norm)
             .apply()
     }
 }

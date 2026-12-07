@@ -4,10 +4,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import com.mynotch.companion.Prefs
 
 object NensColors {
     val OledBlack = Color(0xFF000000)
@@ -79,10 +84,17 @@ private val NensTypography = Typography(
 )
 
 @Composable
-fun NensTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = NensDarkColorScheme,
-        typography = NensTypography,
-        content = content,
-    )
+fun NensTheme(
+    language: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val activeLang = language ?: Prefs.getAppLanguage(LocalContext.current)
+    val layoutDir = if (activeLang == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
+        MaterialTheme(
+            colorScheme = NensDarkColorScheme,
+            typography = NensTypography,
+            content = content,
+        )
+    }
 }

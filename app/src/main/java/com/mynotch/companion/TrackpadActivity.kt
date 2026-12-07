@@ -3,32 +3,97 @@ package com.mynotch.companion
 import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.animation.OvershootInterpolator
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backspace
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardReturn
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.theme.NensColors
+import com.mynotch.companion.ui.theme.NensTheme
 import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,35 +109,22 @@ class TrackpadActivity : AppCompatActivity() {
     private var sockClient: HybridClient.TrackpadSocketClient? = null
     private lateinit var pcConfig: PairedPcConfig
 
-    private lateinit var mainCol: LinearLayout
-    private lateinit var topBar: LinearLayout
-    private lateinit var controlStrip: LinearLayout
-    private lateinit var clickRow: LinearLayout
-    private lateinit var canvasStack: FrameLayout
-    private lateinit var landscapeRail: ScrollView
-    private lateinit var landscapeRailCol: LinearLayout
-    private lateinit var kbCtrl: NetworkHelper.RemoteKeyboardController
-    private lateinit var floatingKbFab: Button
-    private lateinit var statusTv: TextView
-    private lateinit var screenBtn: Button
-    private lateinit var qualityBtn: Button
-    private lateinit var monitorBtn: Button
-    private lateinit var modeBtn: Button
-    private lateinit var fullscreenBtn: Button
-    private lateinit var exitFsBtn: Button
-    private lateinit var hintTv: TextView
-    private lateinit var screenImg: ImageView
-    private lateinit var dragHalo: DragHaloOverlayView
+    private var screenImg: ImageView? = null
+    private var hintTv: TextView? = null
+    private var dragHalo: DragHaloOverlayView? = null
+    private var surfaceContainer: FrameLayout? = null
+    private var touchSlop = 12f
 
-    private var liveScreenOn = false
-    private var sharpQuality = false
-    private var directTouch = false
-    private var isFullscreen = false
-    private var kbBarExpanded = false
+    private var liveScreenOn by mutableStateOf(false)
+    private var sharpQuality by mutableStateOf(false)
+    private var directTouch by mutableStateOf(false)
+    private var isFullscreen by mutableStateOf(false)
+    private var kbBarExpanded by mutableStateOf(false)
+    private var requestImeOnExpand by mutableStateOf(false)
+    private var monitors by mutableStateOf(listOf(MonitorInfo(0, "Display 1", 1920, 1080, true)))
+    private var selectedMonitorIdx by mutableIntStateOf(0)
+
     private var lastZoomBoundaryHit = 0
-    private var monitors: List<MonitorInfo> = listOf(MonitorInfo(0, "Display 1", 1920, 1080, true))
-    private var selectedMonitorIdx = 0
-
     private var streamStop = AtomicBoolean(true)
     private val streamGen = AtomicLong(0L)
     private val streamSocketRef = AtomicReference<Socket?>(null)
@@ -104,7 +156,6 @@ class TrackpadActivity : AppCompatActivity() {
     private var accDx = 0f
     private var accDy = 0f
     private var accScroll = 0f
-    private var touchSlop = 12f
     private var flushScheduled = false
 
     private val flushRunnable = Runnable {
@@ -124,8 +175,11 @@ class TrackpadActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+        )
         super.onCreate(savedInstanceState)
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
@@ -141,148 +195,103 @@ class TrackpadActivity : AppCompatActivity() {
         sockClient = HybridClient.TrackpadSocketClient(cfg)
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat().coerceAtLeast(10f)
 
+        loadMonitors()
+        if (liveScreenOn) {
+            startScreenStream()
+        }
+
+        setContent {
+            NensTheme {
+                TrackpadFullScreen(
+                    pcName = pcConfig.pcName,
+                    liveScreenOn = liveScreenOn,
+                    sharpQuality = sharpQuality,
+                    directTouch = directTouch,
+                    isFullscreen = isFullscreen,
+                    kbBarExpanded = kbBarExpanded,
+                    requestImeOnExpand = requestImeOnExpand,
+                    monitors = monitors,
+                    selectedMonitorIdx = selectedMonitorIdx,
+                    onConsumeImeRequest = { requestImeOnExpand = false },
+                    onToggleKeyboardBar = { openIme ->
+                        val next = !kbBarExpanded
+                        requestImeOnExpand = next && openIme
+                        kbBarExpanded = next
+                    },
+                    onToggleLiveScreen = { toggleLiveScreen(!liveScreenOn) },
+                    onToggleQuality = {
+                        sharpQuality = !sharpQuality
+                        Prefs.setStreamSharpMode(this, sharpQuality)
+                        if (liveScreenOn) {
+                            stopScreenStream()
+                            startScreenStream()
+                        }
+                    },
+                    onCycleMonitor = ::cycleMonitor,
+                    onToggleDirectTouch = {
+                        directTouch = !directTouch
+                        Prefs.setDirectTouchMode(this, directTouch)
+                    },
+                    onToggleFullscreen = { setFullscreenMode(!isFullscreen) },
+                    onResetZoom = {
+                        zoomScale = 1f
+                        panX = 0f
+                        panY = 0f
+                        updateImageMatrix()
+                    },
+                    onClickLeft = { sendClick("left") },
+                    onClickRight = { sendClick("right") },
+                    onSendKey = ::sendKey,
+                    onSendText = { txt -> sendExec.execute { sockClient?.sendText(txt) } },
+                    onSendCombo = { combo -> sendExec.execute { sockClient?.sendCombo(combo) } },
+                    onClose = { finish() },
+                    surfaceFactory = ::createTouchSurfaceView,
+                    onSurfaceBound = { syncSurfaceVisibility() },
+                )
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createTouchSurfaceView(): FrameLayout {
+        surfaceContainer?.let { return it }
         val d = resources.displayMetrics.density
         val pad = (16 * d).toInt()
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
-        mainCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, (12 * d).toInt(), pad, (12 * d).toInt())
-        }
-
-        // Top Bar
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val titleTv = TextView(this).apply {
-            text = "${cfg.pcName} · Control"
-            textSize = 18f
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setTypeface(null, Typeface.BOLD)
-        }
-        statusTv = TextView(this).apply {
-            text = "Relative Trackpad · Double-Tap-Hold to Drag"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#94A3B8"))
-        }
-        titleCol.addView(titleTv)
-        titleCol.addView(statusTv)
-
-        val kbBtn = Button(this).apply {
-            text = "⌨ Bar"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E0F2FE"))
-            setBackgroundResource(R.drawable.pill_chip)
-            setOnClickListener { toggleFloatingKeyboardBar(showImeWhenOpening = true) }
-        }
-        val closeBtn = Button(this).apply {
-            text = "Close"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.pill_chip)
-            setOnClickListener { finish() }
-        }
-        topBar.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(kbBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = (6 * d).toInt()
-        })
-        topBar.addView(closeBtn)
-        mainCol.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = (8 * d).toInt()
-        })
-
-        // Control Strip: Live Screen | Quality | Monitor | Touch Mode | Fullscreen
-        controlStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        screenBtn = Button(this).apply {
-            textSize = 11f
-            setOnClickListener {
-                HapticHelper.tap(it)
-                toggleLiveScreen(!liveScreenOn)
-            }
-        }
-        qualityBtn = Button(this).apply {
-            textSize = 11f
-            setOnClickListener {
-                HapticHelper.tap(it)
-                sharpQuality = !sharpQuality
-                Prefs.setStreamSharpMode(this@TrackpadActivity, sharpQuality)
-                refreshModeButtons()
-                if (liveScreenOn) {
-                    stopScreenStream()
-                    startScreenStream()
-                }
-            }
-        }
-        monitorBtn = Button(this).apply {
-            text = "Display 1"
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { cycleMonitor() }
-        }
-        modeBtn = Button(this).apply {
-            textSize = 11f
-            setOnClickListener {
-                HapticHelper.tap(it)
-                directTouch = !directTouch
-                Prefs.setDirectTouchMode(this@TrackpadActivity, directTouch)
-                refreshModeButtons()
-            }
-        }
-        fullscreenBtn = Button(this).apply {
-            text = "Full"
-            textSize = 11f
-            setTextColor(Color.parseColor("#E0F2FE"))
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { setFullscreenMode(!isFullscreen) }
-        }
-        controlStrip.addView(screenBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginEnd = (5 * d).toInt() })
-        controlStrip.addView(qualityBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = (5 * d).toInt() })
-        controlStrip.addView(monitorBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply { marginEnd = (5 * d).toInt() })
-        controlStrip.addView(modeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply { marginEnd = (5 * d).toInt() })
-        controlStrip.addView(fullscreenBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.68f))
-        mainCol.addView(controlStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = (10 * d).toInt()
-        })
-
-        // Surface container: Live Screen MJPEG + Gesture Trackpad
         val surface = FrameLayout(this).apply {
             setBackgroundResource(R.drawable.trackpad_surface)
             clipToOutline = true
         }
-        screenImg = ImageView(this).apply {
+        val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.MATRIX
-            visibility = View.GONE
+            visibility = if (liveScreenOn) View.VISIBLE else View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateImageMatrix() }
         }
-        hintTv = TextView(this).apply {
+        val hint = TextView(this).apply {
             text = "Move 1 finger · Tap = Left Click\n2-Finger Tap = Right Click · 2-Finger Drag = Scroll\nDouble-Tap & Hold = Drag Items · Pinch = Zoom Screen"
             textSize = 13.5f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#64748B"))
+            setTextColor(AndroidColor.parseColor("#64748B"))
             setPadding(pad, pad, pad, pad)
+            visibility = if (liveScreenOn) View.GONE else View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.CENTER,
             )
         }
-        dragHalo = DragHaloOverlayView(this).apply {
+        val halo = DragHaloOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
-        surface.addView(screenImg)
-        surface.addView(hintTv)
-        surface.addView(dragHalo)
+        surface.addView(img)
+        surface.addView(hint)
+        surface.addView(halo)
 
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -340,7 +349,7 @@ class TrackpadActivity : AppCompatActivity() {
                         dragHoldActive = true
                         moved = true
                         HapticHelper.dragLockEngage(view)
-                        dragHalo.setHalo(true, ev.x, ev.y)
+                        halo.setHalo(true, ev.x, ev.y)
                         sendExec.execute { sockClient?.sendMouseDown("left") }
                     }
                     true
@@ -349,7 +358,7 @@ class TrackpadActivity : AppCompatActivity() {
                     maxPointers = maxOf(maxPointers, ev.pointerCount)
                     if (dragHoldActive) {
                         dragHoldActive = false
-                        dragHalo.setHalo(false, ev.x, ev.y)
+                        halo.setHalo(false, ev.x, ev.y)
                         sendExec.execute { sockClient?.sendMouseUp("left") }
                     } else if (directTouch && liveScreenOn && ev.pointerCount == 2) {
                         val pt = mapViewPointToNormalized(ev.getX(0), ev.getY(0))
@@ -365,7 +374,7 @@ class TrackpadActivity : AppCompatActivity() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (dragHoldActive) {
-                        dragHalo.setHalo(true, ev.x, ev.y)
+                        halo.setHalo(true, ev.x, ev.y)
                     }
                     if (ev.pointerCount >= 2) {
                         maxPointers = maxOf(maxPointers, ev.pointerCount)
@@ -427,7 +436,7 @@ class TrackpadActivity : AppCompatActivity() {
                         }
                     } else if (dragHoldActive) {
                         dragHoldActive = false
-                        dragHalo.setHalo(false, ev.x, ev.y)
+                        halo.setHalo(false, ev.x, ev.y)
                         HapticHelper.tap(view)
                         sendExec.execute { sockClient?.sendMouseUp("left") }
                     } else if (!moved && elapsed < 280L) {
@@ -453,7 +462,7 @@ class TrackpadActivity : AppCompatActivity() {
                 MotionEvent.ACTION_CANCEL -> {
                     if (dragHoldActive) {
                         dragHoldActive = false
-                        dragHalo.setHalo(false, ev.x, ev.y)
+                        halo.setHalo(false, ev.x, ev.y)
                         sendExec.execute { sockClient?.sendMouseUp("left") }
                     } else if (directTouch && liveScreenOn) {
                         val pt = mapViewPointToNormalized(ev.x, ev.y)
@@ -466,302 +475,29 @@ class TrackpadActivity : AppCompatActivity() {
                 else -> false
             }
         }
-        // Collapsible Floating Keyboard + 12-Chip Shortcut Bar stacked cleanly on top of canvas
-        canvasStack = FrameLayout(this)
-        canvasStack.addView(surface, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ))
 
-        val kbHostCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E60B0B0E"))
-                cornerRadius = 16 * d
-            }
-            setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (2 * d).toInt())
+        screenImg = img
+        hintTv = hint
+        dragHalo = halo
+        surfaceContainer = surface
+        latestBitmap?.let { bmp ->
+            img.setImageBitmap(bmp)
+            updateImageMatrix()
         }
-        kbCtrl = NetworkHelper.attachRemoteKeyboardAndShortcutBarCtrl(
-            activity = this,
-            parent = kbHostCol,
-            toggleButton = null,
-            onText = { txt -> sendExec.execute { sockClient?.sendText(txt) } },
-            onKey = { k -> sendKey(k) },
-            onCombo = { c -> sendExec.execute { sockClient?.sendCombo(c) } },
-        )
-        kbHostCol.visibility = View.GONE
-        kbHostCol.alpha = 0f
+        return surface
+    }
 
-        floatingKbFab = Button(this).apply {
-            text = "⌨"
-            textSize = 15f
-            setTextColor(Color.parseColor("#E0F2FE"))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC141418"))
-                cornerRadius = 20 * d
-            }
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                HapticHelper.tap(it)
-                toggleFloatingKeyboardBar(showImeWhenOpening = false)
-            }
-        }
-        // Long-press floating toggle directly opens the phone soft keyboard too
-        floatingKbFab.setOnLongClickListener {
-            HapticHelper.tap(it)
-            toggleFloatingKeyboardBar(showImeWhenOpening = true)
-            true
-        }
-
-        val kbTrayWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-        }
-        kbTrayWrap.addView(floatingKbFab, LinearLayout.LayoutParams((42 * d).toInt(), (40 * d).toInt()).apply {
-            bottomMargin = (6 * d).toInt()
-        })
-        kbTrayWrap.addView(kbHostCol, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        canvasStack.addView(kbTrayWrap, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END,
-        ).apply {
-            marginStart = (8 * d).toInt()
-            marginEnd = (8 * d).toInt()
-            bottomMargin = (8 * d).toInt()
-        })
-
-        // Click + Slides Row (Portrait)
-        clickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val lBtn = Button(this).apply {
-            text = "Left"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { sendClick("left") }
-        }
-        val rBtn = Button(this).apply {
-            text = "Right"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { sendClick("right") }
-        }
-        val prevBtn = Button(this).apply {
-            text = "◀ Slide"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E0F2FE"))
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener { sendKey("left") }
-        }
-        val nextBtn = Button(this).apply {
-            text = "Slide ▶"
-            textSize = 12f
-            setTextColor(Color.BLACK)
-            setTypeface(null, Typeface.BOLD)
-            setBackgroundResource(R.drawable.btn_primary)
-            setOnClickListener { sendKey("right") }
-        }
-        val resetZoomBtn = Button(this).apply {
-            text = "1x"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.btn_secondary)
-            setOnClickListener {
-                zoomScale = 1f
-                panX = 0f
-                panY = 0f
-                updateImageMatrix()
-            }
-        }
-        clickRow.addView(lBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 0.9f).apply { marginEnd = (6 * d).toInt() })
-        clickRow.addView(rBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 0.9f).apply { marginEnd = (6 * d).toInt() })
-        clickRow.addView(prevBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (6 * d).toInt() })
-        clickRow.addView(nextBtn, LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (6 * d).toInt() })
-        clickRow.addView(resetZoomBtn, LinearLayout.LayoutParams((46 * d).toInt(), (44 * d).toInt()))
-
-        // Translucent Right Control Rail (Landscape mode)
-        landscapeRailCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC121216"))
-                cornerRadius = 16 * d
-            }
-            setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
-        }
-        landscapeRail = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            visibility = View.GONE
-            addView(landscapeRailCol)
-        }
-
-        mainCol.addView(canvasStack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            bottomMargin = (8 * d).toInt()
-        })
-        mainCol.addView(clickRow)
-        mainCol.addView(landscapeRail, LinearLayout.LayoutParams((108 * d).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
-
-        root.addView(mainCol, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ))
-
-        exitFsBtn = Button(this).apply {
-            text = "Exit Fullscreen"
-            textSize = 11.5f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.pill_chip)
-            visibility = View.GONE
-            setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
-            setOnClickListener { setFullscreenMode(false) }
-        }
-        root.addView(exitFsBtn, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END,
-        ).apply {
-            topMargin = (14 * d).toInt()
-            marginEnd = (14 * d).toInt()
-        })
-
-        setContentView(root)
-        NetworkHelper.applySafeInsets(this, mainCol)
-        applyOrientationLayout(resources.configuration.orientation)
-        refreshModeButtons()
-        loadMonitors()
+    private fun syncSurfaceVisibility() {
+        screenImg?.visibility = if (liveScreenOn) View.VISIBLE else View.GONE
+        hintTv?.visibility = if (liveScreenOn) View.GONE else View.VISIBLE
         if (liveScreenOn) {
-            toggleLiveScreen(true)
+            screenImg?.post { updateImageMatrix() }
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applyOrientationLayout(newConfig.orientation)
-        screenImg.post { updateImageMatrix() }
-    }
-
-    private fun toggleFloatingKeyboardBar(showImeWhenOpening: Boolean) {
-        kbBarExpanded = !kbBarExpanded
-        val barHost = kbCtrl.container.parent as? View ?: kbCtrl.container
-        if (kbBarExpanded) {
-            barHost.visibility = View.VISIBLE
-            barHost.translationY = 18f * resources.displayMetrics.density
-            barHost.alpha = 0f
-            barHost.animate()
-                .translationY(0f)
-                .alpha(1f)
-                .setDuration(220L)
-                .setInterpolator(OvershootInterpolator(0.9f))
-                .start()
-            floatingKbFab.text = "✕"
-            if (showImeWhenOpening) {
-                kbCtrl.setImeOpen(true)
-            }
-        } else {
-            kbCtrl.setImeOpen(false)
-            barHost.animate()
-                .translationY(16f * resources.displayMetrics.density)
-                .alpha(0f)
-                .setDuration(150L)
-                .withEndAction {
-                    if (!kbBarExpanded) barHost.visibility = View.GONE
-                }
-                .start()
-            floatingKbFab.text = "⌨"
-        }
-    }
-
-    private fun populateLandscapeRail() {
-        landscapeRailCol.removeAllViews()
-        val d = resources.displayMetrics.density
-        val specs = listOf<Pair<String, () -> Unit>>(
-            (if (liveScreenOn) "Screen ON" else "Screen OFF") to { toggleLiveScreen(!liveScreenOn) },
-            (if (sharpQuality) "Sharp" else "Smooth") to {
-                sharpQuality = !sharpQuality
-                Prefs.setStreamSharpMode(this, sharpQuality)
-                refreshModeButtons()
-                if (liveScreenOn) {
-                    stopScreenStream()
-                    startScreenStream()
-                }
-            },
-            ("Mon ${selectedMonitorIdx + 1}/${monitors.size.coerceAtLeast(1)}") to { cycleMonitor() },
-            (if (directTouch) "Direct" else "Pad") to {
-                directTouch = !directTouch
-                Prefs.setDirectTouchMode(this, directTouch)
-                refreshModeButtons()
-            },
-            "⌨ IME" to {
-                if (!kbBarExpanded) toggleFloatingKeyboardBar(showImeWhenOpening = true)
-                else kbCtrl.setImeOpen(!kbCtrl.isImeOpen())
-            },
-            "1x" to {
-                zoomScale = 1f
-                panX = 0f
-                panY = 0f
-                updateImageMatrix()
-            },
-            (if (isFullscreen) "Exit FS" else "Full") to { setFullscreenMode(!isFullscreen) },
-            "Close" to { finish() },
-        )
-        for ((lbl, act) in specs) {
-            val b = Button(this).apply {
-                text = lbl
-                textSize = 11f
-                setTextColor(
-                    when {
-                        lbl == "Screen ON" -> Color.parseColor("#A7F3D0")
-                        lbl == "Sharp" -> Color.parseColor("#38BDF8")
-                        lbl == "Smooth" -> Color.parseColor("#34D399")
-                        lbl == "Close" -> Color.parseColor("#FCA5A5")
-                        else -> Color.WHITE
-                    }
-                )
-                setBackgroundResource(if (lbl == "Screen ON") R.drawable.btn_emerald else R.drawable.pill_chip)
-                setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
-                setOnClickListener {
-                    HapticHelper.tap(it)
-                    act()
-                }
-            }
-            landscapeRailCol.addView(b, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (36 * d).toInt(),
-            ).apply { bottomMargin = (5 * d).toInt() })
-        }
-    }
-
-    private fun applyOrientationLayout(orientation: Int) {
-        val isLand = orientation == Configuration.ORIENTATION_LANDSCAPE
-        val d = resources.displayMetrics.density
-        if (isLand) {
-            mainCol.orientation = LinearLayout.HORIZONTAL
-            mainCol.setPadding((8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt())
-            topBar.visibility = View.GONE
-            controlStrip.visibility = View.GONE
-            clickRow.visibility = View.GONE
-            landscapeRail.visibility = if (isFullscreen) View.GONE else View.VISIBLE
-            canvasStack.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                marginEnd = if (isFullscreen) 0 else (8 * d).toInt()
-            }
-            populateLandscapeRail()
-        } else {
-            mainCol.orientation = LinearLayout.VERTICAL
-            val pad = (16 * d).toInt()
-            mainCol.setPadding(pad, (12 * d).toInt(), pad, (12 * d).toInt())
-            landscapeRail.visibility = View.GONE
-            if (!isFullscreen) {
-                topBar.visibility = View.VISIBLE
-                controlStrip.visibility = View.VISIBLE
-                clickRow.visibility = View.VISIBLE
-            }
-            canvasStack.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                bottomMargin = (8 * d).toInt()
-            }
-        }
+        screenImg?.post { updateImageMatrix() }
     }
 
     override fun onPause() {
@@ -784,78 +520,16 @@ class TrackpadActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun refreshModeButtons() {
-        if (liveScreenOn) {
-            screenBtn.text = "Screen: ON"
-            screenBtn.setTextColor(Color.parseColor("#A7F3D0"))
-            screenBtn.setBackgroundResource(R.drawable.btn_emerald)
-            screenImg.visibility = View.VISIBLE
-            hintTv.visibility = View.GONE
-        } else {
-            screenBtn.text = "Screen: OFF"
-            screenBtn.setTextColor(Color.WHITE)
-            screenBtn.setBackgroundResource(R.drawable.btn_secondary)
-            screenImg.visibility = View.GONE
-            hintTv.visibility = View.VISIBLE
-        }
-        if (directTouch) {
-            modeBtn.text = "Direct Touch"
-            modeBtn.setTextColor(Color.parseColor("#BAE6FD"))
-            modeBtn.setBackgroundResource(R.drawable.btn_secondary)
-        } else {
-            modeBtn.text = "Trackpad"
-            modeBtn.setTextColor(Color.WHITE)
-            modeBtn.setBackgroundResource(R.drawable.btn_secondary)
-        }
-        val m = monitors.getOrNull(selectedMonitorIdx)
-        monitorBtn.text = if (monitors.size > 1 && m != null) "Mon ${m.index + 1}/${monitors.size}" else "Display ${selectedMonitorIdx + 1}"
-        if (sharpQuality) {
-            qualityBtn.text = "Sharp"
-            qualityBtn.setTextColor(Color.parseColor("#38BDF8"))
-            qualityBtn.setBackgroundResource(R.drawable.btn_secondary)
-        } else {
-            qualityBtn.text = "Smooth"
-            qualityBtn.setTextColor(Color.parseColor("#34D399"))
-            qualityBtn.setBackgroundResource(R.drawable.btn_secondary)
-        }
-        statusTv.text = when {
-            liveScreenOn && directTouch -> "Direct Touch · Tap/Drag PC Screen · Pinch to Zoom"
-            liveScreenOn -> "Live Screen Trackpad · Double-Tap-Hold Drag · Pinch Zoom"
-            else -> "Relative Trackpad · Double-Tap-Hold Drag (Screen Stream OFF)"
-        }
-        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            populateLandscapeRail()
-        }
-    }
-
     private fun setFullscreenMode(fs: Boolean) {
         isFullscreen = fs
         val ctrl = WindowCompat.getInsetsController(window, window.decorView)
-        val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (fs) {
-            topBar.visibility = View.GONE
-            controlStrip.visibility = View.GONE
-            clickRow.visibility = View.GONE
-            landscapeRail.visibility = View.GONE
-            exitFsBtn.visibility = View.VISIBLE
             ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             ctrl.hide(WindowInsetsCompat.Type.systemBars())
         } else {
-            if (!isLand) {
-                topBar.visibility = View.VISIBLE
-                controlStrip.visibility = View.VISIBLE
-                clickRow.visibility = View.VISIBLE
-                landscapeRail.visibility = View.GONE
-            } else {
-                topBar.visibility = View.GONE
-                controlStrip.visibility = View.GONE
-                clickRow.visibility = View.GONE
-                landscapeRail.visibility = View.VISIBLE
-            }
-            exitFsBtn.visibility = View.GONE
             ctrl.show(WindowInsetsCompat.Type.systemBars())
         }
-        screenImg.post { updateImageMatrix() }
+        screenImg?.post { updateImageMatrix() }
     }
 
     private fun loadMonitors() {
@@ -869,7 +543,6 @@ class TrackpadActivity : AppCompatActivity() {
                     } else {
                         fetched.indexOfFirst { it.primary }.takeIf { it >= 0 } ?: 0
                     }
-                    refreshModeButtons()
                 }
             }
         }
@@ -884,7 +557,6 @@ class TrackpadActivity : AppCompatActivity() {
         zoomScale = 1f
         panX = 0f
         panY = 0f
-        refreshModeButtons()
         if (liveScreenOn) {
             stopScreenStream()
             startScreenStream()
@@ -898,7 +570,7 @@ class TrackpadActivity : AppCompatActivity() {
         } else {
             stopScreenStream()
         }
-        refreshModeButtons()
+        syncSurfaceVisibility()
     }
 
     private fun startScreenStream() {
@@ -924,7 +596,7 @@ class TrackpadActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (!flag.get() && streamGen.get() == gen) {
                                 latestBitmap = bmp
-                                screenImg.setImageBitmap(bmp)
+                                screenImg?.setImageBitmap(bmp)
                                 updateImageMatrix()
                             }
                         }
@@ -955,8 +627,9 @@ class TrackpadActivity : AppCompatActivity() {
 
     private fun updateImageMatrix() {
         val bmp = latestBitmap ?: return
-        val vw = screenImg.width.toFloat()
-        val vh = screenImg.height.toFloat()
+        val img = screenImg ?: return
+        val vw = img.width.toFloat()
+        val vh = img.height.toFloat()
         if (vw <= 1f || vh <= 1f || bmp.width <= 0 || bmp.height <= 0) return
 
         val bw = bmp.width.toFloat()
@@ -981,14 +654,15 @@ class TrackpadActivity : AppCompatActivity() {
         drawMatrix.postScale(totalScale, totalScale)
         drawMatrix.postTranslate(defaultTx + panX, defaultTy + panY)
         drawMatrix.invert(invMatrix)
-        screenImg.imageMatrix = drawMatrix
+        img.imageMatrix = drawMatrix
     }
 
     private fun mapViewPointToNormalized(vx: Float, vy: Float): Pair<Float, Float>? {
-        val vw = screenImg.width.toFloat().coerceAtLeast(1f)
-        val vh = screenImg.height.toFloat().coerceAtLeast(1f)
-        val lx = vx - screenImg.left.toFloat()
-        val ly = vy - screenImg.top.toFloat()
+        val img = screenImg ?: return null
+        val vw = img.width.toFloat().coerceAtLeast(1f)
+        val vh = img.height.toFloat().coerceAtLeast(1f)
+        val lx = vx - img.left.toFloat()
+        val ly = vy - img.top.toFloat()
         val bmp = latestBitmap ?: return (lx / vw).coerceIn(0f, 1f) to (ly / vh).coerceIn(0f, 1f)
         val bw = bmp.width.toFloat().coerceAtLeast(1f)
         val bh = bmp.height.toFloat().coerceAtLeast(1f)
@@ -1019,5 +693,517 @@ class TrackpadActivity : AppCompatActivity() {
 
     private fun sendKey(key: String) {
         sendExec.execute { sockClient?.sendKey(key) }
+    }
+}
+
+@Composable
+private fun TrackpadFullScreen(
+    pcName: String,
+    liveScreenOn: Boolean,
+    sharpQuality: Boolean,
+    directTouch: Boolean,
+    isFullscreen: Boolean,
+    kbBarExpanded: Boolean,
+    requestImeOnExpand: Boolean,
+    monitors: List<MonitorInfo>,
+    selectedMonitorIdx: Int,
+    onConsumeImeRequest: () -> Unit,
+    onToggleKeyboardBar: (openIme: Boolean) -> Unit,
+    onToggleLiveScreen: () -> Unit,
+    onToggleQuality: () -> Unit,
+    onCycleMonitor: () -> Unit,
+    onToggleDirectTouch: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onResetZoom: () -> Unit,
+    onClickLeft: () -> Unit,
+    onClickRight: () -> Unit,
+    onSendKey: (String) -> Unit,
+    onSendText: (String) -> Unit,
+    onSendCombo: (String) -> Unit,
+    onClose: () -> Unit,
+    surfaceFactory: () -> FrameLayout,
+    onSurfaceBound: () -> Unit,
+) {
+    val view = LocalView.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val curMon = monitors.getOrNull(selectedMonitorIdx)
+    val monLabel = if (monitors.size > 1 && curMon != null) {
+        "Mon ${curMon.index + 1}/${monitors.size}"
+    } else {
+        "Display ${selectedMonitorIdx + 1}"
+    }
+    val subtitle = when {
+        liveScreenOn && directTouch -> "Direct Touch · Tap/Drag PC Screen · Pinch to Zoom"
+        liveScreenOn -> "Live Screen Trackpad · Double-Tap-Hold Drag · Pinch Zoom"
+        else -> "Relative Trackpad · Double-Tap-Hold Drag (Screen Stream OFF)"
+    }
+
+    Surface(
+        color = NensColors.OledBlack,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isFullscreen) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                ),
+        ) {
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(if (isFullscreen) 0.dp else 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        TrackpadSurfaceHost(
+                            liveScreenOn = liveScreenOn,
+                            kbBarExpanded = kbBarExpanded,
+                            requestImeOnExpand = requestImeOnExpand,
+                            onConsumeImeRequest = onConsumeImeRequest,
+                            onToggleKeyboardBar = onToggleKeyboardBar,
+                            onSendKey = onSendKey,
+                            onSendText = onSendText,
+                            onSendCombo = onSendCombo,
+                            surfaceFactory = surfaceFactory,
+                            onSurfaceBound = onSurfaceBound,
+                        )
+                    }
+
+                    if (!isFullscreen) {
+                        NensCard(
+                            containerColor = NensColors.CardSurface,
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(8.dp),
+                            modifier = Modifier
+                                .width(118.dp)
+                                .fillMaxHeight(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                NensPillChip(
+                                    label = if (liveScreenOn) "Screen ON" else "Screen OFF",
+                                    selected = liveScreenOn,
+                                    accent = NensColors.AccentEmerald,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onToggleLiveScreen() },
+                                )
+                                NensPillChip(
+                                    label = if (sharpQuality) "Sharp" else "Smooth",
+                                    selected = sharpQuality,
+                                    accent = if (sharpQuality) NensColors.AccentCyan else NensColors.AccentEmerald,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onToggleQuality() },
+                                )
+                                NensPillChip(
+                                    label = "Mon ${selectedMonitorIdx + 1}/${monitors.size.coerceAtLeast(1)}",
+                                    selected = false,
+                                    accent = NensColors.AccentCyan,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onCycleMonitor() },
+                                )
+                                NensPillChip(
+                                    label = if (directTouch) "Direct" else "Pad",
+                                    selected = directTouch,
+                                    accent = NensColors.AccentCyan,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onToggleDirectTouch() },
+                                )
+                                NensPillChip(
+                                    label = "⌨ Keys",
+                                    selected = kbBarExpanded,
+                                    accent = NensColors.AccentCyan,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onToggleKeyboardBar(true) },
+                                )
+                                NensPillChip(
+                                    label = "1x Zoom",
+                                    selected = false,
+                                    accent = NensColors.TextSecondary,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onResetZoom() },
+                                )
+                                NensPillChip(
+                                    label = "Fullscreen",
+                                    selected = false,
+                                    accent = NensColors.AccentCyan,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onToggleFullscreen() },
+                                )
+                                NensPillChip(
+                                    label = "Close",
+                                    selected = true,
+                                    accent = NensColors.AccentRose,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onClose() },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            horizontal = if (isFullscreen) 0.dp else 14.dp,
+                            vertical = if (isFullscreen) 0.dp else 10.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!isFullscreen) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$pcName · Control",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = NensColors.TextPrimary,
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NensColors.TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                            NensPillChip(
+                                label = "⌨ Bar",
+                                selected = kbBarExpanded,
+                                accent = NensColors.AccentCyan,
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onToggleKeyboardBar(true)
+                                },
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            NensPillChip(
+                                label = "Close",
+                                selected = false,
+                                accent = NensColors.TextSecondary,
+                                onClick = onClose,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            NensPillChip(
+                                label = if (liveScreenOn) "Screen: ON" else "Screen: OFF",
+                                selected = liveScreenOn,
+                                accent = NensColors.AccentEmerald,
+                                onClick = { HapticHelper.tap(view); onToggleLiveScreen() },
+                            )
+                            NensPillChip(
+                                label = if (sharpQuality) "Sharp" else "Smooth",
+                                selected = true,
+                                accent = if (sharpQuality) NensColors.AccentCyan else NensColors.AccentEmerald,
+                                onClick = { HapticHelper.tap(view); onToggleQuality() },
+                            )
+                            NensPillChip(
+                                label = monLabel,
+                                selected = false,
+                                accent = NensColors.AccentCyan,
+                                onClick = { HapticHelper.tap(view); onCycleMonitor() },
+                            )
+                            NensPillChip(
+                                label = if (directTouch) "Direct Touch" else "Trackpad",
+                                selected = directTouch,
+                                accent = NensColors.AccentCyan,
+                                onClick = { HapticHelper.tap(view); onToggleDirectTouch() },
+                            )
+                            NensPillChip(
+                                label = "Full",
+                                selected = false,
+                                accent = NensColors.AccentCyan,
+                                onClick = { HapticHelper.tap(view); onToggleFullscreen() },
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        TrackpadSurfaceHost(
+                            liveScreenOn = liveScreenOn,
+                            kbBarExpanded = kbBarExpanded,
+                            requestImeOnExpand = requestImeOnExpand,
+                            onConsumeImeRequest = onConsumeImeRequest,
+                            onToggleKeyboardBar = onToggleKeyboardBar,
+                            onSendKey = onSendKey,
+                            onSendText = onSendText,
+                            onSendCombo = onSendCombo,
+                            surfaceFactory = surfaceFactory,
+                            onSurfaceBound = onSurfaceBound,
+                        )
+                    }
+
+                    if (!isFullscreen) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { HapticHelper.tap(view); onClickLeft() },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = NensColors.CardSurfaceHi,
+                                    contentColor = NensColors.TextPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .height(44.dp),
+                            ) { Text("Left", maxLines = 1) }
+
+                            OutlinedButton(
+                                onClick = { HapticHelper.tap(view); onClickRight() },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = NensColors.CardSurfaceHi,
+                                    contentColor = NensColors.TextPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .height(44.dp),
+                            ) { Text("Right", maxLines = 1) }
+
+                            OutlinedButton(
+                                onClick = { HapticHelper.tap(view); onSendKey("left") },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = NensColors.CardSurfaceHi,
+                                    contentColor = NensColors.AccentCyan,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                            ) { Text("◀ Slide", maxLines = 1) }
+
+                            Button(
+                                onClick = { HapticHelper.tap(view); onSendKey("right") },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NensColors.AccentCyan,
+                                    contentColor = Color.Black,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                            ) { Text("Slide ▶", fontWeight = FontWeight.Bold, maxLines = 1) }
+
+                            OutlinedButton(
+                                onClick = { HapticHelper.tap(view); onResetZoom() },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = NensColors.CardSurfaceHi,
+                                    contentColor = NensColors.TextPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 4.dp),
+                                modifier = Modifier
+                                    .width(46.dp)
+                                    .height(44.dp),
+                            ) { Text("1x", maxLines = 1) }
+                        }
+                    }
+                }
+            }
+
+            if (isFullscreen) {
+                NensPillChip(
+                    label = "Exit Fullscreen",
+                    selected = true,
+                    accent = NensColors.AccentCyan,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(14.dp),
+                    onClick = {
+                        HapticHelper.tap(view)
+                        onToggleFullscreen()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackpadSurfaceHost(
+    liveScreenOn: Boolean,
+    kbBarExpanded: Boolean,
+    requestImeOnExpand: Boolean,
+    onConsumeImeRequest: () -> Unit,
+    onToggleKeyboardBar: (openIme: Boolean) -> Unit,
+    onSendKey: (String) -> Unit,
+    onSendText: (String) -> Unit,
+    onSendCombo: (String) -> Unit,
+    surfaceFactory: () -> FrameLayout,
+    onSurfaceBound: () -> Unit,
+) {
+    val view = LocalView.current
+    var textBuf by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val imeCtrl = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(kbBarExpanded, requestImeOnExpand) {
+        if (kbBarExpanded && requestImeOnExpand) {
+            runCatching { focusRequester.requestFocus() }
+            imeCtrl?.show()
+            onConsumeImeRequest()
+        } else if (!kbBarExpanded) {
+            imeCtrl?.hide()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { surfaceFactory() },
+            update = {
+                onSurfaceBound()
+                it.isSelected = liveScreenOn
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .imePadding()
+                .padding(8.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                color = NensColors.CardSurface.copy(alpha = 0.88f),
+                shape = CircleShape,
+                onClick = {
+                    HapticHelper.tap(view)
+                    onToggleKeyboardBar(false)
+                },
+                modifier = Modifier.size(42.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (kbBarExpanded) Icons.Rounded.Close else Icons.Rounded.Keyboard,
+                        contentDescription = "Toggle Keyboard Bar",
+                        tint = NensColors.AccentCyan,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = kbBarExpanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                NensCard(
+                    containerColor = NensColors.CardSurface.copy(alpha = 0.94f),
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = textBuf,
+                                onValueChange = { next ->
+                                    if (next.length > textBuf.length && next.startsWith(textBuf)) {
+                                        val delta = next.substring(textBuf.length)
+                                        if (delta.isNotEmpty()) onSendText(delta)
+                                    } else if (next.length < textBuf.length) {
+                                        repeat(textBuf.length - next.length) { onSendKey("backspace") }
+                                    } else if (next.isNotEmpty()) {
+                                        onSendText(next)
+                                    }
+                                    textBuf = next
+                                },
+                                placeholder = { Text("Type to PC...", color = NensColors.TextMuted) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        onSendKey("enter")
+                                        textBuf = ""
+                                    }
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = NensColors.AccentCyan,
+                                    unfocusedBorderColor = NensColors.HairlineStrong,
+                                    focusedTextColor = NensColors.TextPrimary,
+                                    unfocusedTextColor = NensColors.TextPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(focusRequester),
+                            )
+                            IconButton(onClick = { onSendKey("backspace") }) {
+                                Icon(Icons.Rounded.Backspace, contentDescription = "Backspace", tint = NensColors.TextPrimary)
+                            }
+                            IconButton(onClick = { onSendKey("enter"); textBuf = "" }) {
+                                Icon(Icons.Rounded.KeyboardReturn, contentDescription = "Enter", tint = NensColors.AccentCyan)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val chips = listOf(
+                                "Esc" to { onSendKey("esc") },
+                                "Tab" to { onSendKey("tab") },
+                                "Win" to { onSendKey("win") },
+                                "Alt+Tab" to { onSendCombo("alt+tab") },
+                                "Ctrl+C" to { onSendCombo("ctrl+c") },
+                                "Ctrl+V" to { onSendCombo("ctrl+v") },
+                                "Ctrl+Z" to { onSendCombo("ctrl+z") },
+                                "Ctrl+A" to { onSendCombo("ctrl+a") },
+                                "←" to { onSendKey("left") },
+                                "↑" to { onSendKey("up") },
+                                "↓" to { onSendKey("down") },
+                                "→" to { onSendKey("right") },
+                            )
+                            chips.forEach { (label, act) ->
+                                NensPillChip(
+                                    label = label,
+                                    selected = false,
+                                    accent = NensColors.AccentCyan,
+                                    onClick = {
+                                        HapticHelper.tap(view)
+                                        act()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
