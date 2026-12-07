@@ -1,0 +1,59 @@
+package com.mynotch.companion.ui.screens
+
+import android.graphics.Bitmap
+import com.mynotch.companion.AppAudioSessionItem
+import com.mynotch.companion.AudioOutputDeviceItem
+import com.mynotch.companion.LocalIps
+import com.mynotch.companion.MonitorInfo
+import com.mynotch.companion.PairedPcConfig
+import com.mynotch.companion.RemotePcStatus
+import com.mynotch.companion.TransferRecord
+
+data class PermissionsHealthState(
+    val accessibilityOk: Boolean = false,
+    val overlayOk: Boolean = false,
+    val notifListenerOk: Boolean = false,
+    val batteryUnrestrictedOk: Boolean = false,
+    val galleryOk: Boolean = false,
+    val readLogsOk: Boolean = false,
+)
+
+data class CompanionSettingsState(
+    val strictEncryption: Boolean = false,
+    val autoClipSync: Boolean = true,
+    val autoScreenshotSync: Boolean = false,
+    val notifForwarding: Boolean = true,
+    val mutedPackageCount: Int = 0,
+    val pcBatteryAlerts: Boolean = true,
+    val trackpadSensitivity: Float = 1.65f,
+    val directTouch: Boolean = false,
+    val streamSharp: Boolean = false,
+)
+
+data class NensUiState(
+    val pairedPc: PairedPcConfig? = null,
+    val localIps: LocalIps = LocalIps("", ""),
+    val phoneName: String = "",
+    val phoneBatteryPct: Int? = null,
+    val usbPlugged: Boolean = false,
+    val routeLabel: String = "Checking...",
+    val lastSeenText: String = "Never",
+    val encV2Active: Boolean = false,
+    val isOnline: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val remoteStatus: RemotePcStatus? = null,
+    val selectedSessionId: String = "",
+    val albumArt: Bitmap? = null,
+    val pcAudioStreaming: Boolean = false,
+    val appVolumes: List<AppAudioSessionItem> = emptyList(),
+    val audioOutputs: List<AudioOutputDeviceItem> = emptyList(),
+    val monitors: List<MonitorInfo> = emptyList(),
+    val recentTransfers: List<TransferRecord> = emptyList(),
+    val screenshotPreview: Triple<Bitmap, String, String>? = null,
+    val wakeInProgress: Boolean = false,
+    val wakeStatusMsg: String? = null,
+    val permissions: PermissionsHealthState = PermissionsHealthState(),
+    val settings: CompanionSettingsState = CompanionSettingsState(),
+    val testLabResult: String = "Tap any tool above to run an encrypted AES-GCM diagnostic against your PC.",
+    val testLabRunning: Boolean = false,
+)

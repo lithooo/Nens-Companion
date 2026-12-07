@@ -112,6 +112,7 @@ data class AppAudioSessionItem(
     val displayName: String,
     val volumePct: Int,
     val muted: Boolean,
+    val peakLevel: Float = 0f,
 )
 
 data class AudioOutputDeviceItem(
@@ -153,6 +154,12 @@ data class RemoteFocusStatus(
 )
 
 object HybridClient {
+    @Volatile
+    var strictEncryptionEnabled: Boolean = false
+
+    @Volatile
+    var lastResponseUsedV2: Boolean = false
+
     @Volatile
     private var cachedAppCtx: Context? = null
 
@@ -511,11 +518,18 @@ object HybridClient {
         sock.use { s ->
             s.soTimeout = timeoutMs
             val key = CryptoHelper.deriveKey(cfg.token)
+            val pathOnly = pathAndQuery.substringBefore('?')
+            val activeCtx = ctx ?: cachedAppCtx
+            val strict = strictEncryptionEnabled || (activeCtx != null && Prefs.isStrictEncryptionEnabled(activeCtx))
             val wireBody: ByteArray
             val nonceB64: String?
+            val tsSecs: Long?
             if (encryptPayload) {
+                val ts = CryptoHelper.currentUnixSecs()
+                tsSecs = ts
                 if (body.isNotEmpty()) {
-                    val (nonce, cipher) = CryptoHelper.encrypt(key, body)
+                    val aad = CryptoHelper.buildV2Aad(method, pathOnly, ts)
+                    val (nonce, cipher) = CryptoHelper.encryptWithAad(key, body, aad)
                     wireBody = cipher
                     nonceB64 = CryptoHelper.encodeNonce(nonce)
                 } else {
@@ -525,6 +539,7 @@ object HybridClient {
             } else {
                 wireBody = body
                 nonceB64 = null
+                tsSecs = null
             }
 
             val hdr = buildString {
@@ -533,9 +548,10 @@ object HybridClient {
                 append("Authorization: Bearer ${cfg.token}\r\n")
                 append("Content-Type: $contentType\r\n")
                 append("Content-Length: ${wireBody.size}\r\n")
-                if (nonceB64 != null) {
-                    append("X-Nens-Enc: aes256gcm\r\n")
+                if (nonceB64 != null && tsSecs != null) {
+                    append("X-Nens-Enc: aes256gcm-v2\r\n")
                     append("X-Nens-Nonce: $nonceB64\r\n")
+                    append("X-Nens-Ts: $tsSecs\r\n")
                 }
                 if (extraHeaders.isNotEmpty()) append(extraHeaders)
                 append("Connection: close\r\n\r\n")
@@ -551,11 +567,43 @@ object HybridClient {
             val status = parseHttpStatusCode(initHdr)
             val cl = parseContentLength(initHdr)
             val rawBytes = readBodyBytes(inp, cl)
-            val respNonce = CryptoHelper.parseNonceFromHeaders(initHdr)
-            val plainBytes = if (respNonce != null && rawBytes.isNotEmpty()) {
-                CryptoHelper.decrypt(key, respNonce, rawBytes)
-            } else {
-                rawBytes
+            if (status == 426) {
+                throw java.io.IOException("PC requires AES-256-GCM encryption (HTTP 426)")
+            }
+            val parsed = CryptoHelper.parseEncHeadersFromBlock(initHdr)
+            val plainBytes = when (parsed?.version) {
+                EncProtocolVersion.V2 -> {
+                    val rTs = parsed.tsSecs
+                        ?: throw java.io.IOException("Missing X-Nens-Ts in aes256gcm-v2 response")
+                    if (kotlin.math.abs(CryptoHelper.currentUnixSecs() - rTs) > CryptoHelper.REPLAY_WINDOW_SECS) {
+                        throw java.io.IOException("Response timestamp outside ±30s replay window")
+                    }
+                    lastResponseUsedV2 = true
+                    if (rawBytes.isNotEmpty()) {
+                        val respAad = CryptoHelper.buildV2Aad(method, pathOnly, rTs)
+                        CryptoHelper.decryptWithAad(key, parsed.nonce, rawBytes, respAad)
+                    } else {
+                        rawBytes
+                    }
+                }
+                EncProtocolVersion.V1 -> {
+                    if (strict && pathOnly != "/pair") {
+                        throw java.io.IOException("Strict AES-256-GCM v2 required (PC replied v1)")
+                    }
+                    lastResponseUsedV2 = false
+                    if (rawBytes.isNotEmpty()) {
+                        CryptoHelper.decrypt(key, parsed.nonce, rawBytes)
+                    } else {
+                        rawBytes
+                    }
+                }
+                null -> {
+                    if (strict && encryptPayload && pathOnly != "/pair") {
+                        throw java.io.IOException("Strict AES-256-GCM v2 required (unencrypted response)")
+                    }
+                    lastResponseUsedV2 = false
+                    rawBytes
+                }
             }
             return Triple(status, plainBytes, ep.routeLabel)
         }
@@ -694,19 +742,22 @@ object HybridClient {
             synchronized(lock) {
                 val plainBody = json.toString().toByteArray(Charsets.UTF_8)
                 val key = CryptoHelper.deriveKey(cfg.token)
-                val (nonce, wireBody) = CryptoHelper.encrypt(key, plainBody)
-                val nonceB64 = CryptoHelper.encodeNonce(nonce)
                 for (attempt in 0..1) {
                     try {
                         val (bos, ep) = ensureConnected()
+                        val tsSecs = CryptoHelper.currentUnixSecs()
+                        val aad = CryptoHelper.buildV2Aad("POST", "/remote/input", tsSecs)
+                        val (nonce, wireBody) = CryptoHelper.encryptWithAad(key, plainBody, aad)
+                        val nonceB64 = CryptoHelper.encodeNonce(nonce)
                         val hdr = buildString {
                             append("POST /remote/input HTTP/1.1\r\n")
                             append("Host: ${ep.hostHeader()}\r\n")
                             append("Authorization: Bearer ${cfg.token}\r\n")
                             append("Content-Type: application/json\r\n")
                             append("Content-Length: ${wireBody.size}\r\n")
-                            append("X-Nens-Enc: aes256gcm\r\n")
+                            append("X-Nens-Enc: aes256gcm-v2\r\n")
                             append("X-Nens-Nonce: $nonceB64\r\n")
+                            append("X-Nens-Ts: $tsSecs\r\n")
                             append("Connection: keep-alive\r\n\r\n")
                         }.toByteArray(Charsets.UTF_8)
                         bos.write(hdr)
@@ -1264,6 +1315,7 @@ object HybridClient {
                     displayName = a.optString("display_name", "App"),
                     volumePct = a.optInt("volume_pct", 100).coerceIn(0, 100),
                     muted = a.optBoolean("muted", false),
+                    peakLevel = a.optDouble("peak_level", 0.0).toFloat().coerceIn(0f, 1f),
                 )
             )
         }

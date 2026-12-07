@@ -1,0 +1,724 @@
+package com.mynotch.companion.ui.screens
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.mynotch.companion.NetworkHelper
+import com.mynotch.companion.TransferRecord
+import com.mynotch.companion.ui.components.NensBentoButton
+import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.components.NensShimmerBox
+import com.mynotch.companion.ui.components.NensStatusPill
+import com.mynotch.companion.ui.theme.NensColors
+import com.mynotch.companion.ui.theme.TabularStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    state: NensUiState,
+    onRefresh: () -> Unit,
+    onScanQr: () -> Unit,
+    onPing: () -> Unit,
+    onOpenRemoteTab: () -> Unit,
+    onMediaAction: (String) -> Unit,
+    onOpenPcFiles: () -> Unit,
+    onOpenClipboardHistory: () -> Unit,
+    onOpenFocusMixer: () -> Unit,
+    onScanDocument: () -> Unit,
+    onOpenWebcam: () -> Unit,
+    onOpenVoiceMemo: () -> Unit,
+    onQuickScreenshot: () -> Unit,
+    onSendFiles: () -> Unit,
+    onPushClipboard: () -> Unit,
+    onOpenTrackpadActivity: () -> Unit,
+    onOpenTransfer: (TransferRecord) -> Unit,
+    loadTransferThumb: suspend (TransferRecord) -> Bitmap?,
+    onSaveScreenshot: (Bitmap, String) -> Unit,
+    onShareScreenshot: (Bitmap) -> Unit,
+    onDismissScreenshot: () -> Unit,
+) {
+    val cfg = state.pairedPc
+    val paired = cfg != null
+    val st = state.remoteStatus
+
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack),
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nens",
+                            color = NensColors.TextPrimary,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp,
+                        )
+                        Text(
+                            text = cfg?.pcName ?: "Not paired with a Windows PC",
+                            color = NensColors.TextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NensStatusPill(
+                            isPaired = paired,
+                            isOnline = state.isOnline,
+                            routeLabel = state.routeLabel,
+                            encV2Active = state.encV2Active,
+                            strictEncryption = state.settings.strictEncryption,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = NensColors.CardSurfaceHi,
+                            border = androidx.compose.foundation.BorderStroke(0.75.dp, NensColors.HairlineRim),
+                        ) {
+                            IconButton(
+                                onClick = onScanQr,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = if (paired) "Re-Pair QR" else "Scan QR",
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!paired) {
+                item {
+                    NensCard(containerColor = NensColors.CardSurface) {
+                        Text(
+                            text = "Pair Your Windows PC",
+                            color = NensColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Open Nens Settings -> Phone Drop on Windows and scan the one-time 256-bit QR code to unlock encrypted Remote, Trackpad, and File Continuity.",
+                            color = NensColors.TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onScanQr,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NensColors.AccentCyan,
+                                contentColor = NensColors.OledBlack,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scan QR to Pair", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else {
+                // Hero Bento Row: Connection / Battery + Live Mini Media
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        NensCard(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Connection",
+                                    color = NensColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (st?.hasBattery == true) {
+                                    val batColor = if (!st.batteryCharging && st.batteryPct < 20) {
+                                        NensColors.AccentRose
+                                    } else {
+                                        NensColors.AccentEmerald
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = if (st.batteryCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                                            contentDescription = "PC Battery",
+                                            tint = batColor,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "${st.batteryPct}%",
+                                            style = TabularStyle,
+                                            color = batColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = state.routeLabel,
+                                color = NensColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "LAN ${cfg!!.pcLanIp.ifBlank { "—" }}:${cfg.pcPort}",
+                                style = TabularStyle,
+                                color = NensColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Phone ${state.phoneBatteryPct?.let { "$it%" } ?: "—"} · ${if (state.usbPlugged) "USB" else state.localIps.lanIp.ifBlank { "Wi-Fi" }}",
+                                style = TabularStyle,
+                                color = NensColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            NensPillChip(
+                                label = if (st != null && state.isOnline) "Ping · ${st.latencyMs}ms" else "Ping PC",
+                                selected = state.isOnline,
+                                accent = NensColors.AccentCyan,
+                                onClick = onPing,
+                            )
+                        }
+
+                        val activeSession = st?.sessions?.firstOrNull { it.sessionId == state.selectedSessionId }
+                            ?: st?.sessions?.firstOrNull { it.isActive }
+                            ?: st?.sessions?.firstOrNull()
+                        val trackTitle = activeSession?.title?.takeIf { it.isNotBlank() }
+                            ?: st?.trackTitle?.takeIf { it.isNotBlank() }
+                        val trackArtist = activeSession?.artist?.takeIf { it.isNotBlank() }
+                            ?: st?.trackArtist.orEmpty()
+                        val playing = activeSession?.isPlaying ?: (st?.isPlaying == true)
+                        val hasMedia = trackTitle != null && (st?.hasMedia == true || activeSession != null)
+                        val rgb = st?.ambientRgb
+                        val glowColor = if (rgb != null && rgb.size >= 3 && hasMedia) {
+                            Color(rgb[0].coerceIn(40, 255), rgb[1].coerceIn(40, 255), rgb[2].coerceIn(40, 255))
+                        } else {
+                            NensColors.AccentCyan
+                        }
+
+                        NensCard(
+                            modifier = Modifier.weight(1f),
+                            containerColor = NensColors.CardSurface,
+                            contentPadding = PaddingValues(14.dp),
+                            onClick = onOpenRemoteTab,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(glowColor.copy(alpha = 0.22f), Color.Transparent),
+                                        )
+                                    ),
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        if (state.albumArt != null) {
+                                            Image(
+                                                bitmap = state.albumArt.asImageBitmap(),
+                                                contentDescription = "Album Art",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(12.dp)),
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(NensColors.CardSurfaceHi),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = NensColors.AccentCyan,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = trackTitle ?: "No PC Media",
+                                                color = NensColors.TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (hasMedia) {
+                                                    trackArtist.ifBlank { if (playing) "Playing" else "Paused" }
+                                                } else {
+                                                    "Tap for Remote"
+                                                },
+                                                color = NensColors.TextSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = NensColors.CardSurfaceHi,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(34.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onMediaAction("play_pause") },
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Play Pause",
+                                                    tint = NensColors.TextPrimary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = NensColors.CardSurfaceHi,
+                                            modifier = Modifier
+                                                .width(42.dp)
+                                                .height(34.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onMediaAction("next") },
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SkipNext,
+                                                    contentDescription = "Next Track",
+                                                    tint = NensColors.TextPrimary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Quick Tools",
+                    color = NensColors.TextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                )
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        NensBentoButton(
+                            title = "PC Files",
+                            subtitle = "Thumbs & Search",
+                            icon = Icons.Rounded.FolderOpen,
+                            accent = NensColors.AccentCyan,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenPcFiles,
+                        )
+                        NensBentoButton(
+                            title = "PC Clipboard",
+                            subtitle = "Last 15 items",
+                            icon = Icons.Rounded.ContentPaste,
+                            accent = NensColors.AccentEmerald,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenClipboardHistory,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        NensBentoButton(
+                            title = "Focus Mixer",
+                            subtitle = "Timer & 9 sounds",
+                            icon = Icons.Rounded.SelfImprovement,
+                            accent = NensColors.AccentViolet,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenFocusMixer,
+                        )
+                        NensBentoButton(
+                            title = "Scan Doc -> PDF",
+                            subtitle = "Multi-page A4",
+                            icon = Icons.Rounded.DocumentScanner,
+                            accent = NensColors.AccentAmber,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onScanDocument,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        NensBentoButton(
+                            title = "Wireless Cam",
+                            subtitle = "Stream to Mirror",
+                            icon = Icons.Rounded.Videocam,
+                            accent = NensColors.AccentCyan,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenWebcam,
+                        )
+                        NensBentoButton(
+                            title = "Voice Memo",
+                            subtitle = "Audio -> Shelf",
+                            icon = Icons.Rounded.Mic,
+                            accent = NensColors.AccentRose,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenVoiceMemo,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        NensBentoButton(
+                            title = "Quick Screenshot",
+                            subtitle = "Full-res PC grab",
+                            icon = Icons.Rounded.ScreenshotMonitor,
+                            accent = NensColors.AccentEmerald,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onQuickScreenshot,
+                        )
+                        NensBentoButton(
+                            title = "Send Files",
+                            subtitle = "Pick to PC",
+                            icon = Icons.Rounded.UploadFile,
+                            accent = NensColors.AccentCyan,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onSendFiles,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        NensBentoButton(
+                            title = "Push Clipboard",
+                            subtitle = "Phone -> PC",
+                            icon = Icons.Rounded.ContentCopy,
+                            accent = NensColors.AccentAmber,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onPushClipboard,
+                        )
+                        NensBentoButton(
+                            title = "Live Screen & Pad",
+                            subtitle = "Fullscreen control",
+                            icon = Icons.Rounded.TouchApp,
+                            accent = NensColors.AccentViolet,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenTrackpadActivity,
+                        )
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Recent Transfers",
+                    color = NensColors.TextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                )
+            }
+
+            if (state.recentTransfers.isEmpty()) {
+                item {
+                    NensCard(contentPadding = PaddingValues(16.dp)) {
+                        Text(
+                            text = "No transfers yet.",
+                            color = NensColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            } else {
+                items(
+                    items = state.recentTransfers.take(15),
+                    key = { "${it.timestampMs}_${it.fileName}" },
+                ) { rec ->
+                    RecentTransferRow(
+                        rec = rec,
+                        loadThumb = loadTransferThumb,
+                        onClick = { onOpenTransfer(rec) },
+                    )
+                }
+            }
+        }
+    }
+
+    val preview = state.screenshotPreview
+    if (preview != null) {
+        val (bmp, pcName, route) = preview
+        Dialog(onDismissRequest = onDismissScreenshot) {
+            NensCard(
+                cornerRadius = 24.dp,
+                containerColor = NensColors.CardSurface,
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                Text(
+                    text = "PC Screenshot",
+                    color = NensColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "$pcName · ${bmp.width}×${bmp.height} · via $route",
+                    style = TabularStyle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "PC Screenshot",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(NensColors.OledBlack),
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onSaveScreenshot(bmp, pcName) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.AccentEmerald,
+                            contentColor = NensColors.OledBlack,
+                        ),
+                    ) {
+                        Text("Save", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = { onShareScreenshot(bmp) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.AccentCyan,
+                            contentColor = NensColors.OledBlack,
+                        ),
+                    ) {
+                        Text("Share", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = onDismissScreenshot,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.CardSurfaceHi,
+                            contentColor = NensColors.TextPrimary,
+                        ),
+                    ) {
+                        Text("Close")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentTransferRow(
+    rec: TransferRecord,
+    loadThumb: suspend (TransferRecord) -> Bitmap?,
+    onClick: () -> Unit,
+) {
+    var thumb by remember(rec.uriString, rec.timestampMs) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(rec.uriString, rec.timestampMs) { mutableStateOf(!rec.uriString.isNullOrBlank()) }
+
+    LaunchedEffect(rec.uriString, rec.timestampMs) {
+        if (!rec.uriString.isNullOrBlank()) {
+            thumb = loadThumb(rec)
+        }
+        loading = false
+    }
+
+    val isIncoming = rec.direction.startsWith("PC")
+    val timeStr = remember(rec.timestampMs) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(rec.timestampMs))
+    }
+
+    NensCard(
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(12.dp),
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NensColors.CardSurfaceHi),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    thumb != null -> Image(
+                        bitmap = thumb!!.asImageBitmap(),
+                        contentDescription = rec.fileName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    loading -> NensShimmerBox(modifier = Modifier.fillMaxSize(), cornerRadius = 12.dp)
+                    else -> Icon(
+                        imageVector = if (isIncoming) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                        contentDescription = rec.direction,
+                        tint = if (isIncoming) NensColors.AccentEmerald else NensColors.AccentCyan,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = rec.fileName,
+                    color = NensColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${rec.direction} · ${NetworkHelper.formatBytes(rec.bytes)} · ${rec.route} · $timeStr",
+                    style = TabularStyle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

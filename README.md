@@ -2,9 +2,9 @@
 
 # Nens Companion
 
-**Pure OLED Android Companion (`v3.1.0` / `v0.76-alpha`) for [Nens on Windows](https://github.com/lithooo/Nens).**
+**Pure OLED Jetpack Compose Android Companion (`v4.0.0`) for [Nens on Windows](https://github.com/lithooo/Nens).**
 
-[![Release](https://img.shields.io/badge/Release-Alpha%20v0.76-34D399?style=for-the-badge)](https://github.com/lithooo/Nens-Companion/releases)
+[![Release](https://img.shields.io/badge/Release-v4.0.0-34D399?style=for-the-badge)](https://github.com/lithooo/Nens-Companion/releases)
 [![CI](https://github.com/lithooo/Nens-Companion/actions/workflows/ci.yml/badge.svg)](https://github.com/lithooo/Nens-Companion/actions/workflows/ci.yml)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(SDK%2026--36)-34D399?style=for-the-badge&logo=android)](https://github.com/lithooo/Nens-Companion/releases)
 [![Kotlin](https://img.shields.io/badge/Built%20With-Native%20Kotlin-A855F7?style=for-the-badge&logo=kotlin)](#build-from-source)
@@ -23,9 +23,16 @@
 
 ---
 
-## Flagship Features (`v3.1.0` / `v0.76-alpha`)
+## Flagship Features (`v4.0.0`)
 
-- **Modular Tab Architecture, Remote Brightness, PC Shutdown/Restart, Wake-on-LAN & Smart Offline UI**: Cleanly organized into `HomeTabController`, `RemoteTabController`, `TrackpadTabController`, and `SettingsLabTabController`, plus an amber Screen Brightness `AppleCapsuleSliderView`, double-confirmation `#F43F5E` **Restart** & **Shutdown** controls, IEEE 802.3 **Wake-on-LAN** Magic Packet broadcasting (`WakeOnLanHelper` across LAN subnet broadcasts + `255.255.255.255` ports `9` & `7`), and a Smart OLED Offline card (`Wake PC (Start)`, relative last-seen timestamp, and 2s/30s auto-reconnect polling).
+- **Full Jetpack Compose iOS-Grade OLED Redesign (`ui/theme/`, `ui/components/`, `ui/screens/`)**: Pure `#000000` OLED canvas (`enableEdgeToEdge()`) with `#121214`/`#1A1A1D` borderless squircle cards, `0.75.dp` hairline rims, tabular numerals (`tnum`), `120Hz` gesture-driven **`NensCapsuleSlider`** (`10.dp → 18.dp` spring thickness + haptic detents), spring-gliding **`NensSpringBottomBar`**, diagonal **`NensShimmerBox`** placeholders, iOS **`NensConfirmSheet`** modal bottom sheets, and live **`NensStatusPill`** route/encryption badges.
+- **Unified Compose Screens Across Main Tabs & Tools**:
+  - **`HomeScreen`**: `PullToRefreshBox`, Hero Connection / PC Battery / Live Mini Media Bento cards, 2-column Bento Quick Tools (`PC Files`, `PC Clipboard`, `Focus Mixer`, `Scan Doc -> PDF`, `Wireless Cam`, `Voice Memo`, `Quick Screenshot`, `Send Files`, `Push Clipboard`, `Live Screen & Pad`), and Recent Transfers with real local thumbnails.
+  - **`RemoteScreen`**: Smooth `AnimatedContent` transition between Smart Offline (`Wake PC (Start)` Magic Packet + 2s/30s auto-reconnect) and Online Now Playing Hero (`72.dp` real album art, luminance-clamped `ambient_rgb` radial glow, `HorizontalPager` SMTC sessions, **PC Audio → Phone** stream toggle), Volume & Brightness `NensCapsuleSlider`s, Audio Output Switcher chips, and `ModalBottomSheet`s for **Per-App Volume Mixer** (live VU peak bars + mute) and double-confirmed **PC Power Controls** (`Lock`, `Display Off`, `Sleep`, `Restart`, `Shutdown`).
+  - **`TrackpadScreen` & `SettingsScreen`**: Embedded precision Trackpad (`AndroidView` w/ Cyan Drag-Lock halo + collapsible `⌨` keyboard/shortcut bar + Direct Touch + `TrackpadActivity` fullscreen launch), plus Settings Unified Permissions Health (`Notifications`, `Clipboard Sync`, `Battery Unrestricted`, `Gallery`), **`Strict AES-256-GCM Only`** switch, **`Unpair & Clear Token`**, and expandable 6-tool AES-GCM Test Lab.
+  - **`PcFilesActivity`, `ClipboardHistoryActivity` & `FocusMixerActivity`**: All rewritten cleanly in shared `NensTheme` Jetpack Compose (preserving `8MB` `LruCache` thumbnails, borderless search/sort, echo-suppressed clipboard copy, and 9-channel Pomodoro/Focus controls).
+- **AES-256-GCM v2 (`aes256gcm-v2`), AAD Replay Guard & Strict Mode**: `CryptoHelper`, `HybridClient`, and `MyNotchReceiverService` bind `X-Nens-Enc: aes256gcm-v2`, `X-Nens-Nonce`, and `X-Nens-Ts` (`±30s` skew window + bounded 2048-entry `NonceReplayCache`) with `cipher.updateAAD("<METHOD> <path_only>|<ts_secs>")`, backward-compatible `v1` fallback when Strict Mode is off, HTTP `426` enforcement when Strict Encryption is enabled, and clean 1-tap `Unpair & Clear Token` state reset.
+- **Remote Brightness, PC Shutdown/Restart, Wake-on-LAN & Smart Offline UI**: Supports Windows LCD/DDC-CI screen brightness control, delayed PC **Restart** / **Shutdown**, and IEEE 802.3 **Wake-on-LAN** Magic Packets (`WakeOnLanHelper`).
 
 - **Bento Grid `Home` Tab, Pull-to-Refresh & Swipe Tabs**: Pure `#000000` OLED Hero Connection & PC Battery card, Live Mini Media card, 2-column Bento quick actions, real local thumbnails in **Recent Transfers**, OLED `SwipeRefreshLayout` pull-to-refresh on `Home` & `Remote`, horizontal swipe navigation between tabs, and a spring-animated (`OvershootInterpolator`) floating bottom nav capsule.
 - **Lockscreen PC Media Controller + Real Album Art**: `MediaSession` + `Notification.MediaStyle` synced with active PC playback for Play/Pause/Next/Prev from your Android lockscreen and Bluetooth headsets, plus `68dp` squircle album art (`GET /remote/album-art`), enhanced Dynamic Album Tint luminance clamping, and a horizontal swipeable session pager in `Remote`.

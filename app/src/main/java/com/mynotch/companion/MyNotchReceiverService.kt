@@ -111,6 +111,25 @@ class MyNotchReceiverService : Service() {
                 )
             }
         }
+
+        fun clearMediaNotification(ctx: Context) {
+            activeInstance?.let { svc ->
+                runCatching {
+                    svc.mediaSession?.isActive = false
+                }
+            }
+            runCatching {
+                (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_MEDIA_ID)
+            }
+            CryptoHelper.clearReplayCache()
+        }
+
+        fun stopForUnpair(ctx: Context) {
+            clearMediaNotification(ctx)
+            runCatching {
+                ctx.stopService(Intent(ctx, MyNotchReceiverService::class.java))
+            }
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -738,9 +757,37 @@ class MyNotchReceiverService : Service() {
                 return
             }
 
-            val reqNonce = CryptoHelper.parseNonceFromHeaders(hdrText)
+            val strictMode = Prefs.isStrictEncryptionEnabled(this)
+            HybridClient.strictEncryptionEnabled = strictMode
+            val reqEnc = CryptoHelper.parseEncHeadersFromBlock(hdrText)
+            if (reqEnc == null && CryptoHelper.headerDeclaresEncV2(hdrText)) {
+                writeJson(os, 400, """{"ok":false,"error":"invalid_enc_v2_headers"}""")
+                return
+            }
+            var reqAad: ByteArray? = null
+            if (reqEnc?.version == EncProtocolVersion.V2) {
+                val nonceB64 = CryptoHelper.encodeNonce(reqEnc.nonce)
+                val tsSecs = reqEnc.tsSecs ?: 0L
+                val err = CryptoHelper.validateAndRecordV2Replay(nonceB64, tsSecs)
+                if (err != null) {
+                    val code = if (err == "nonce_replayed") 409 else 403
+                    writeJson(os, code, """{"ok":false,"error":"$err"}""")
+                    return
+                }
+                reqAad = CryptoHelper.buildV2Aad(method, pathOnly, tsSecs)
+            }
+            if (strictMode && pathOnly != "/upload" && reqEnc?.version != EncProtocolVersion.V2) {
+                writeJson(
+                    os,
+                    426,
+                    """{"ok":false,"error":"encryption_required","required":"aes256gcm-v2"}""",
+                )
+                return
+            }
             val encKey = CryptoHelper.deriveKey(cfg.token)
-            val respEncKey: ByteArray? = if (reqNonce != null) encKey else null
+            val respEncCtx: ResponseEncCtx? = reqEnc?.let { parsed ->
+                ResponseEncCtx(encKey, parsed.version, method.uppercase(), pathOnly)
+            }
 
             val ips = NetworkHelper.detectLocalIps()
             val peerHost = s.inetAddress?.hostAddress.orEmpty()
@@ -755,17 +802,19 @@ class MyNotchReceiverService : Service() {
                     .put("port", cfg.localListenPort)
                     .put("charging", NetworkHelper.isCharging(this))
                     .put("plugged_usb", NetworkHelper.isUsbPlugged(this))
+                    .put("enc_supported", true)
+                    .put("enc_v2_supported", true)
                 NetworkHelper.batteryPercent(this)?.let { resp.put("battery_pct", it) }
                 Prefs.setLastRouteStatus(this, "Connected · $routeLabel")
                 sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
-                writeJson(os, 200, resp.toString(), respEncKey)
+                writeJson(os, 200, resp.toString(), respEncCtx)
                 return
             }
 
             if (method == "POST" && pathOnly == "/pc-network-update") {
-                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqNonce, encKey)
+                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqEnc, reqAad, encKey)
                 if (body == null) {
-                    writeJson(os, 400, """{"ok":false,"error":"invalid network update body"}""", respEncKey)
+                    writeJson(os, 400, """{"ok":false,"error":"invalid network update body"}""", respEncCtx)
                     return
                 }
                 val o = runCatching { JSONObject(body.toString(Charsets.UTF_8)) }.getOrNull()
@@ -780,7 +829,7 @@ class MyNotchReceiverService : Service() {
                 )
                 Prefs.setLastRouteStatus(this, "Connected · Updated ($routeLabel)")
                 sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
-                writeJson(os, 200, """{"ok":true}""", respEncKey)
+                writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
             }
 
@@ -790,7 +839,7 @@ class MyNotchReceiverService : Service() {
                     ?.removePrefix("limit=")
                     ?.toIntOrNull() ?: 12
                 val resp = PhoneGalleryHelper.listRecentPhotosJson(this, lim)
-                writeJson(os, 200, resp.toString(), respEncKey)
+                writeJson(os, 200, resp.toString(), respEncCtx)
                 return
             }
 
@@ -805,9 +854,9 @@ class MyNotchReceiverService : Service() {
                     ?.toIntOrNull() ?: 240
                 val bytes = if (id >= 0L) PhoneGalleryHelper.loadThumbJpeg(this, id, size) else null
                 if (bytes == null) {
-                    writeJson(os, 404, """{"ok":false,"error":"thumbnail unavailable"}""", respEncKey)
+                    writeJson(os, 404, """{"ok":false,"error":"thumbnail unavailable"}""", respEncCtx)
                 } else {
-                    writeBytes(os, 200, "image/jpeg", bytes, respEncKey = respEncKey)
+                    writeBytes(os, 200, "image/jpeg", bytes, respEncCtx = respEncCtx)
                 }
                 return
             }
@@ -819,19 +868,19 @@ class MyNotchReceiverService : Service() {
                     ?.toLongOrNull() ?: -1L
                 val photo = if (id >= 0L) PhoneGalleryHelper.loadFullPhoto(this, id) else null
                 if (photo == null) {
-                    writeJson(os, 404, """{"ok":false,"error":"photo unavailable"}""", respEncKey)
+                    writeJson(os, 404, """{"ok":false,"error":"photo unavailable"}""", respEncCtx)
                 } else {
                     val (name, mime, bytes) = photo
                     val encName = java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-                    writeBytes(os, 200, mime, bytes, "X-File-Name: $encName\r\n", respEncKey = respEncKey)
+                    writeBytes(os, 200, mime, bytes, "X-File-Name: $encName\r\n", respEncCtx = respEncCtx)
                 }
                 return
             }
 
             if (method == "POST" && pathOnly == "/reply-notification") {
-                val body = readMaybeEncryptedBody(inp, contentLen, 64 * 1024, reqNonce, encKey)
+                val body = readMaybeEncryptedBody(inp, contentLen, 64 * 1024, reqEnc, reqAad, encKey)
                 if (body == null) {
-                    writeJson(os, 400, """{"ok":false,"error":"invalid reply body"}""", respEncKey)
+                    writeJson(os, 400, """{"ok":false,"error":"invalid reply body"}""", respEncCtx)
                     return
                 }
                 val obj = runCatching { JSONObject(body.toString(Charsets.UTF_8)) }.getOrNull()
@@ -839,18 +888,18 @@ class MyNotchReceiverService : Service() {
                 val rText = obj?.optString("text", "").orEmpty()
                 val ok = PhoneNotifListenerService.sendDirectReply(this, rKey, rText)
                 if (ok) {
-                    writeJson(os, 200, """{"ok":true}""", respEncKey)
+                    writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 } else {
-                    writeJson(os, 400, """{"ok":false,"error":"notification reply action expired"}""", respEncKey)
+                    writeJson(os, 400, """{"ok":false,"error":"notification reply action expired"}""", respEncCtx)
                 }
                 return
             }
 
             if (method == "POST" && pathOnly == "/clipboard") {
                 val typeQ = query.split('&').firstOrNull { it.startsWith("type=") }?.removePrefix("type=")?.lowercase().orEmpty()
-                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024 * 1024, reqNonce, encKey)
+                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024 * 1024, reqEnc, reqAad, encKey)
                 if (body == null) {
-                    writeJson(os, 400, """{"ok":false,"error":"clipboard body invalid"}""", respEncKey)
+                    writeJson(os, 400, """{"ok":false,"error":"clipboard body invalid"}""", respEncCtx)
                     return
                 }
                 val hasPngMagic = body.size >= 8 &&
@@ -913,12 +962,12 @@ class MyNotchReceiverService : Service() {
                     }
                     val nid = (System.currentTimeMillis() and 0x7FFF_FFFF).toInt().coerceAtLeast(4000)
                     postCompletedNotif(nid, saved, routeLabel)
-                    writeJson(os, 200, """{"ok":true,"kind":"image"}""", respEncKey)
+                    writeJson(os, 200, """{"ok":true,"kind":"image"}""", respEncCtx)
                 } else {
                     val rawStr = body.toString(Charsets.UTF_8)
                     val textVal = runCatching { JSONObject(rawStr).optString("text", rawStr) }.getOrDefault(rawStr)
                     if (textVal.isBlank() || ClipboardSyncAccessibilityService.looksLikeBinaryGarbage(textVal)) {
-                        writeJson(os, 400, """{"ok":false,"error":"binary data rejected as text"}""", respEncKey)
+                        writeJson(os, 400, """{"ok":false,"error":"binary data rejected as text"}""", respEncCtx)
                         return
                     }
                     val txtHash = ClipboardSyncHelper.sha256Hex(textVal)
@@ -936,33 +985,33 @@ class MyNotchReceiverService : Service() {
                         null,
                         false,
                     )
-                    writeJson(os, 200, """{"ok":true,"kind":"text"}""", respEncKey)
+                    writeJson(os, 200, """{"ok":true,"kind":"text"}""", respEncCtx)
                 }
                 return
             }
 
             if (method == "POST" && pathOnly == "/open-url") {
-                val body = readMaybeEncryptedBody(inp, contentLen, 64 * 1024, reqNonce, encKey)
+                val body = readMaybeEncryptedBody(inp, contentLen, 64 * 1024, reqEnc, reqAad, encKey)
                 if (body == null) {
-                    writeJson(os, 400, """{"ok":false,"error":"invalid url body"}""", respEncKey)
+                    writeJson(os, 400, """{"ok":false,"error":"invalid url body"}""", respEncCtx)
                     return
                 }
                 val url = runCatching { JSONObject(body.toString(Charsets.UTF_8)).optString("url", "") }.getOrDefault("").trim()
                 val low = url.lowercase()
                 if (!(low.startsWith("http://") || low.startsWith("https://"))) {
-                    writeJson(os, 400, """{"ok":false,"error":"invalid url"}""", respEncKey)
+                    writeJson(os, 400, """{"ok":false,"error":"invalid url"}""", respEncCtx)
                     return
                 }
                 val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val pi = PendingIntent.getActivity(this, 4105, viewIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 postContinuityNotif(4105, "Link from ${cfg.pcName}", url, pi, false)
                 mainHandler.post { runCatching { startActivity(viewIntent) } }
-                writeJson(os, 200, """{"ok":true}""", respEncKey)
+                writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
             }
 
             if (method == "POST" && pathOnly == "/continuity-camera") {
-                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqNonce, encKey) ?: ByteArray(0)
+                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqEnc, reqAad, encKey) ?: ByteArray(0)
                 val target = runCatching { JSONObject(body.toString(Charsets.UTF_8)).optString("target", "shelf") }.getOrDefault("shelf")
                 val camIntent = Intent(this, ContinuityCameraActivity::class.java).apply {
                     putExtra("target_ai", target == "ai")
@@ -971,15 +1020,15 @@ class MyNotchReceiverService : Service() {
                 val pi = PendingIntent.getActivity(this, 4108, camIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 postContinuityNotif(4108, "Continuity Camera (${cfg.pcName})", "Tap to snap a photo for PC ${if (target == "ai") "Ask AI" else "Shelf"}", pi, false)
                 mainHandler.post { runCatching { startActivity(camIntent) } }
-                writeJson(os, 200, """{"ok":true}""", respEncKey)
+                writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
             }
 
             if (method == "POST" && pathOnly == "/dnd") {
-                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqNonce, encKey) ?: ByteArray(0)
+                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqEnc, reqAad, encKey) ?: ByteArray(0)
                 val active = runCatching { JSONObject(body.toString(Charsets.UTF_8)).optBoolean("active", false) }.getOrDefault(false)
                 pcFocusDndActive = active
-                writeJson(os, 200, """{"ok":true,"focus_dnd":$active}""", respEncKey)
+                writeJson(os, 200, """{"ok":true,"focus_dnd":$active}""", respEncCtx)
                 return
             }
 
@@ -991,7 +1040,7 @@ class MyNotchReceiverService : Service() {
                 val pi = PendingIntent.getActivity(this, 4199, ringIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 postContinuityNotif(4199, "Finding Your Phone", "Ringing from ${cfg.pcName} — tap to Stop", pi, true)
                 mainHandler.post { runCatching { startActivity(ringIntent) } }
-                writeJson(os, 200, """{"ok":true}""", respEncKey)
+                writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
             }
 
@@ -1118,16 +1167,24 @@ class MyNotchReceiverService : Service() {
         nm.notify(id, b.build())
     }
 
+    private class ResponseEncCtx(
+        val key: ByteArray,
+        val version: EncProtocolVersion,
+        val method: String,
+        val pathOnly: String,
+    )
+
     private fun readMaybeEncryptedBody(
         inp: InputStream,
         contentLen: Long,
         maxBytes: Int,
-        reqNonce: ByteArray?,
+        reqEnc: ParsedEncHeaders?,
+        reqAad: ByteArray?,
         encKey: ByteArray,
     ): ByteArray? {
         val raw = readBodyCapped(inp, contentLen, maxBytes) ?: return null
-        if (reqNonce == null || raw.isEmpty()) return raw
-        return runCatching { CryptoHelper.decrypt(encKey, reqNonce, raw) }.getOrNull()
+        if (reqEnc == null || raw.isEmpty()) return raw
+        return runCatching { CryptoHelper.decryptWithAad(encKey, reqEnc.nonce, raw, reqAad) }.getOrNull()
     }
 
     private fun readBodyCapped(inp: InputStream, contentLen: Long, maxBytes: Int): ByteArray? {
@@ -1166,21 +1223,35 @@ class MyNotchReceiverService : Service() {
         os: java.io.OutputStream,
         status: Int,
         json: String,
-        respEncKey: ByteArray? = null,
+        respEncCtx: ResponseEncCtx? = null,
     ) {
         val reason = when (status) {
             200 -> "OK"
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
+            409 -> "Conflict"
+            426 -> "Upgrade Required"
             else -> "Error"
         }
         val plain = json.toByteArray(Charsets.UTF_8)
         val wire: ByteArray
-        val encHdr = if (respEncKey != null) {
-            val (nonce, ct) = CryptoHelper.encrypt(respEncKey, plain)
-            wire = ct
-            "X-Nens-Enc: aes256gcm\r\nX-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n"
+        val encHdr = if (respEncCtx != null) {
+            when (respEncCtx.version) {
+                EncProtocolVersion.V2 -> {
+                    val ts = CryptoHelper.currentUnixSecs()
+                    val aad = CryptoHelper.buildV2Aad(respEncCtx.method, respEncCtx.pathOnly, ts)
+                    val (nonce, ct) = CryptoHelper.encryptWithAad(respEncCtx.key, plain, aad)
+                    wire = ct
+                    "X-Nens-Enc: aes256gcm-v2\r\nX-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\nX-Nens-Ts: $ts\r\n"
+                }
+                EncProtocolVersion.V1 -> {
+                    val (nonce, ct) = CryptoHelper.encrypt(respEncCtx.key, plain)
+                    wire = ct
+                    "X-Nens-Enc: aes256gcm\r\nX-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n"
+                }
+            }
         } else {
             wire = plain
             ""
@@ -1197,13 +1268,24 @@ class MyNotchReceiverService : Service() {
         contentType: String,
         bytes: ByteArray,
         extraHeaders: String = "",
-        respEncKey: ByteArray? = null,
+        respEncCtx: ResponseEncCtx? = null,
     ) {
         val wire: ByteArray
-        val encHdr = if (respEncKey != null) {
-            val (nonce, ct) = CryptoHelper.encrypt(respEncKey, bytes)
-            wire = ct
-            "X-Nens-Enc: aes256gcm\r\nX-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n"
+        val encHdr = if (respEncCtx != null) {
+            when (respEncCtx.version) {
+                EncProtocolVersion.V2 -> {
+                    val ts = CryptoHelper.currentUnixSecs()
+                    val aad = CryptoHelper.buildV2Aad(respEncCtx.method, respEncCtx.pathOnly, ts)
+                    val (nonce, ct) = CryptoHelper.encryptWithAad(respEncCtx.key, bytes, aad)
+                    wire = ct
+                    "X-Nens-Enc: aes256gcm-v2\r\nX-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\nX-Nens-Ts: $ts\r\n"
+                }
+                EncProtocolVersion.V1 -> {
+                    val (nonce, ct) = CryptoHelper.encrypt(respEncCtx.key, bytes)
+                    wire = ct
+                    "X-Nens-Enc: aes256gcm\r\nX-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n"
+                }
+            }
         } else {
             wire = bytes
             ""

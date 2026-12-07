@@ -6,14 +6,35 @@ import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.math.abs
+
+enum class EncProtocolVersion { V1, V2 }
+
+data class ParsedEncHeaders(
+    val version: EncProtocolVersion,
+    val nonce: ByteArray,
+    val tsSecs: Long?,
+)
 
 /**
  * Authenticated AES-256-GCM payload encryption helper matching Windows `phone_drop/crypto.rs`.
  * Key is derived as SHA-256(pair_token UTF-8 bytes), with 12-byte random IV/nonce and 128-bit GCM tag
  * appended to ciphertext (`ciphertext || tag16`).
+ *
+ * v2 binds `AAD = "<METHOD> <path_only>|<ts_secs>"` + `±30s` timestamp window + bounded nonce replay cache.
  */
 object CryptoHelper {
+    const val REPLAY_WINDOW_SECS = 30L
+    private const val REPLAY_TTL_MS = 60_000L
+    private const val REPLAY_MAX_ENTRIES = 2048
+
     private val rng = SecureRandom()
+    private val replayCache = object : LinkedHashMap<String, Long>(64, 0.75f, false) {}
+
+    fun currentUnixSecs(): Long = System.currentTimeMillis() / 1000L
+
+    fun buildV2Aad(method: String, pathOnly: String, tsSecs: Long): ByteArray =
+        "${method.uppercase()} $pathOnly|$tsSecs".toByteArray(Charsets.UTF_8)
 
     fun deriveKey(token: String): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
@@ -34,34 +55,114 @@ object CryptoHelper {
         if (raw.size == 12) raw else null
     }.getOrNull()
 
-    fun encrypt(key32: ByteArray, plaintext: ByteArray): Pair<ByteArray, ByteArray> {
+    fun encrypt(key32: ByteArray, plaintext: ByteArray): Pair<ByteArray, ByteArray> =
+        encryptWithAad(key32, plaintext, null)
+
+    fun decrypt(key32: ByteArray, nonce12: ByteArray, ciphertextAndTag: ByteArray): ByteArray =
+        decryptWithAad(key32, nonce12, ciphertextAndTag, null)
+
+    fun encryptWithAad(key32: ByteArray, plaintext: ByteArray, aad: ByteArray?): Pair<ByteArray, ByteArray> {
         val nonce = generateNonce12()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key32, "AES"), GCMParameterSpec(128, nonce))
+        if (aad != null && aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
         val out = cipher.doFinal(plaintext)
         return nonce to out
     }
 
-    fun decrypt(key32: ByteArray, nonce12: ByteArray, ciphertextAndTag: ByteArray): ByteArray {
+    fun decryptWithAad(
+        key32: ByteArray,
+        nonce12: ByteArray,
+        ciphertextAndTag: ByteArray,
+        aad: ByteArray?,
+    ): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key32, "AES"), GCMParameterSpec(128, nonce12))
+        if (aad != null && aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
         return cipher.doFinal(ciphertextAndTag)
     }
 
-    fun parseNonceFromHeaders(headerBlock: String): ByteArray? {
-        var isGcm = false
+    fun headerDeclaresEncV2(headerBlock: String): Boolean {
+        for (line in headerBlock.lines()) {
+            val idx = line.indexOf(':')
+            if (idx <= 0) continue
+            val k = line.substring(0, idx).trim()
+            val v = line.substring(idx + 1).trim()
+            if (k.equals("x-nens-enc", ignoreCase = true) && v.equals("aes256gcm-v2", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun parseEncHeadersFromBlock(headerBlock: String): ParsedEncHeaders? {
+        var version: EncProtocolVersion? = null
         var nonce: ByteArray? = null
+        var tsSecs: Long? = null
         for (line in headerBlock.lines()) {
             val idx = line.indexOf(':')
             if (idx <= 0) continue
             val k = line.substring(0, idx).trim().lowercase()
             val v = line.substring(idx + 1).trim()
-            if (k == "x-nens-enc" && v.equals("aes256gcm", ignoreCase = true)) {
-                isGcm = true
-            } else if (k == "x-nens-nonce") {
-                nonce = decodeNonce(v)
+            when (k) {
+                "x-nens-enc" -> when {
+                    v.equals("aes256gcm-v2", ignoreCase = true) -> version = EncProtocolVersion.V2
+                    v.equals("aes256gcm", ignoreCase = true) -> version = EncProtocolVersion.V1
+                }
+                "x-nens-nonce" -> nonce = decodeNonce(v)
+                "x-nens-ts" -> tsSecs = v.toLongOrNull()
             }
         }
-        return if (isGcm) nonce else null
+        val ver = version ?: return null
+        val n = nonce ?: return null
+        return when (ver) {
+            EncProtocolVersion.V2 -> {
+                val ts = tsSecs ?: return null
+                ParsedEncHeaders(EncProtocolVersion.V2, n, ts)
+            }
+            EncProtocolVersion.V1 -> ParsedEncHeaders(EncProtocolVersion.V1, n, tsSecs)
+        }
+    }
+
+    fun parseNonceFromHeaders(headerBlock: String): ByteArray? =
+        parseEncHeadersFromBlock(headerBlock)?.nonce
+
+    fun validateAndRecordV2Replay(
+        nonceB64: String,
+        tsSecs: Long,
+        nowSecs: Long = currentUnixSecs(),
+    ): String? {
+        if (abs(nowSecs - tsSecs) > REPLAY_WINDOW_SECS) {
+            return "timestamp_out_of_window"
+        }
+        val nowMs = System.currentTimeMillis()
+        synchronized(replayCache) {
+            val it = replayCache.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (nowMs - entry.value > REPLAY_TTL_MS) {
+                    it.remove()
+                }
+            }
+            if (replayCache.containsKey(nonceB64)) {
+                return "nonce_replayed"
+            }
+            while (replayCache.size >= REPLAY_MAX_ENTRIES) {
+                val eldestKey = replayCache.keys.firstOrNull() ?: break
+                replayCache.remove(eldestKey)
+            }
+            replayCache[nonceB64] = nowMs
+        }
+        return null
+    }
+
+    fun clearReplayCache() {
+        synchronized(replayCache) {
+            replayCache.clear()
+        }
     }
 }

@@ -46,6 +46,7 @@ object Prefs {
     private const val KEY_LAST_SCREENSHOT_ID = "last_synced_screenshot_id"
     private const val KEY_PC_BATTERY_ALERTS = "pc_battery_alerts_enabled"
     private const val KEY_LAST_SEEN_PC_MS = "last_seen_pc_epoch_ms"
+    private const val KEY_STRICT_ENCRYPTION = "strict_encryption_enabled"
 
     @SuppressLint("ApplySharedPref")
     fun savePairedPc(ctx: Context, cfg: PairedPcConfig) {
@@ -91,6 +92,7 @@ object Prefs {
             .edit()
             .remove(KEY_PC_JSON)
             .remove(KEY_LAST_ROUTE)
+            .remove(KEY_LAST_SEEN_PC_MS)
             .commit()
     }
 
@@ -367,6 +369,17 @@ object Prefs {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_STREAM_SHARP, sharp)
+            .apply()
+    }
+
+    fun isStrictEncryptionEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_STRICT_ENCRYPTION, false)
+
+    fun setStrictEncryptionEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_STRICT_ENCRYPTION, enabled)
             .apply()
     }
 }

@@ -1,0 +1,993 @@
+package com.mynotch.companion.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.DesktopAccessDisabled
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mynotch.companion.AppAudioSessionItem
+import com.mynotch.companion.ui.components.NensCapsuleSlider
+import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensConfirmSheet
+import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.theme.NensColors
+import com.mynotch.companion.ui.theme.TabularStyle
+import kotlin.math.roundToInt
+
+private data class PowerOption(
+    val action: String,
+    val label: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val destructive: Boolean,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RemoteScreen(
+    state: NensUiState,
+    onRefresh: () -> Unit,
+    onWakePc: () -> Unit,
+    onRetryOnline: () -> Unit,
+    onSelectMediaSession: (String) -> Unit,
+    onMediaAction: (String) -> Unit,
+    onTogglePcAudioStream: () -> Unit,
+    onVolumeDragState: (Boolean) -> Unit,
+    onVolumeCommit: (Int) -> Unit,
+    onToggleMute: () -> Unit,
+    onBrightnessDragState: (Boolean) -> Unit,
+    onBrightnessLive: (Int) -> Unit,
+    onBrightnessCommit: (Int) -> Unit,
+    onScanOutputs: () -> Unit,
+    onSelectAudioOutput: (String) -> Unit,
+    onSyncAppVolumes: () -> Unit,
+    onAppDragState: (Boolean) -> Unit,
+    onAppVolumeCommit: (Int, Int) -> Unit,
+    onAppToggleMute: (Int, Boolean) -> Unit,
+    onPowerAction: (String) -> Unit,
+    onQuickScreenshot: () -> Unit,
+) {
+    val cfg = state.pairedPc
+    val st = state.remoteStatus
+    val showOffline = cfg != null && !state.isOnline
+
+    var showMixerSheet by remember { mutableStateOf(false) }
+    var showPowerSheet by remember { mutableStateOf(false) }
+    var pendingPowerConfirm by remember { mutableStateOf<PowerOption?>(null) }
+
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack),
+    ) {
+        AnimatedContent(
+            targetState = showOffline,
+            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+            label = "remoteOnlineOffline",
+        ) { offline ->
+            if (offline) {
+                SmartOfflineRemoteView(
+                    pcName = cfg?.pcName ?: "PC",
+                    lastSeenText = state.lastSeenText,
+                    hasMac = !cfg?.pcMac.isNullOrBlank(),
+                    wakeInProgress = state.wakeInProgress,
+                    wakeStatusMsg = state.wakeStatusMsg,
+                    onWakePc = onWakePc,
+                    onRetry = onRetryOnline,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Remote",
+                                    color = NensColors.TextPrimary,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.5).sp,
+                                )
+                                Text(
+                                    text = when {
+                                        cfg == null -> "Not paired"
+                                        st != null -> "${st.pcName} · ${st.routeLabel} · ${st.latencyMs}ms"
+                                        else -> "${cfg.pcName} · ${state.routeLabel}"
+                                    },
+                                    style = TabularStyle,
+                                    color = NensColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = NensColors.CardSurfaceHi,
+                                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                            ) {
+                                IconButton(
+                                    onClick = onRefresh,
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Refresh Remote",
+                                        tint = NensColors.AccentCyan,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Now Playing Hero Card with luminance-clamped glow & session pager
+                    item {
+                        val sessions = st?.sessions.orEmpty()
+                        val ambientColor = remember(st?.ambientRgb) {
+                            val rgb = st?.ambientRgb ?: intArrayOf(56, 189, 248)
+                            val r = rgb.getOrElse(0) { 56 }.coerceIn(0, 255)
+                            val g = rgb.getOrElse(1) { 189 }.coerceIn(0, 255)
+                            val b = rgb.getOrElse(2) { 248 }.coerceIn(0, 255)
+                            val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                            val boost = if (luma < 115f) (135f / luma.coerceAtLeast(24f)).coerceAtMost(2.8f) else 1f
+                            val ar = (r * boost + 24).roundToInt().coerceIn(85, 255)
+                            val ag = (g * boost + 24).roundToInt().coerceIn(85, 255)
+                            val ab = (b * boost + 24).roundToInt().coerceIn(85, 255)
+                            Color(ar, ag, ab)
+                        }
+
+                        NensCard(
+                            containerColor = NensColors.CardSurface,
+                            borderColor = ambientColor.copy(alpha = 0.24f),
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(ambientColor.copy(alpha = 0.26f), Color.Transparent)
+                                        )
+                                    )
+                                    .padding(16.dp),
+                            ) {
+                                Column {
+                                    if (sessions.isNotEmpty()) {
+                                        val selectedIdx = sessions.indexOfFirst { it.sessionId == state.selectedSessionId }
+                                            .takeIf { it >= 0 }
+                                            ?: sessions.indexOfFirst { it.isActive }.takeIf { it >= 0 }
+                                            ?: 0
+                                        val pagerState = rememberPagerState(
+                                            initialPage = selectedIdx,
+                                            pageCount = { sessions.size },
+                                        )
+                                        LaunchedEffect(selectedIdx) {
+                                            if (pagerState.currentPage != selectedIdx) {
+                                                pagerState.animateScrollToPage(selectedIdx)
+                                            }
+                                        }
+                                        LaunchedEffect(pagerState.currentPage) {
+                                            val item = sessions.getOrNull(pagerState.currentPage)
+                                            if (item != null && item.sessionId != state.selectedSessionId) {
+                                                onSelectMediaSession(item.sessionId)
+                                            }
+                                        }
+                                        HorizontalPager(state = pagerState) { page ->
+                                            val item = sessions[page]
+                                            NowPlayingHeroContent(
+                                                title = item.title.ifBlank { item.appLabel },
+                                                subtitle = listOfNotNull(
+                                                    item.artist.takeIf { it.isNotBlank() },
+                                                    item.appLabel.takeIf { it.isNotBlank() },
+                                                ).joinToString(" · "),
+                                                albumArt = state.albumArt,
+                                                accent = ambientColor,
+                                            )
+                                        }
+                                        if (sessions.size > 1) {
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.Center,
+                                            ) {
+                                                sessions.forEachIndexed { idx, _ ->
+                                                    val active = idx == pagerState.currentPage
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .padding(horizontal = 3.dp)
+                                                            .size(width = if (active) 16.dp else 6.dp, height = 6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (active) ambientColor else NensColors.TextMuted.copy(alpha = 0.5f)
+                                                            ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        NowPlayingHeroContent(
+                                            title = st?.trackTitle?.ifBlank { "No Active Media" } ?: "No Active Media",
+                                            subtitle = st?.trackArtist?.ifBlank { "Play audio on PC to control here" }
+                                                ?: "Play audio on PC to control here",
+                                            albumArt = state.albumArt,
+                                            accent = ambientColor,
+                                        )
+                                    }
+
+                                    Spacer(Modifier.height(14.dp))
+                                    val activePlaying = sessions.firstOrNull { it.sessionId == state.selectedSessionId }?.isPlaying
+                                        ?: (st?.isPlaying == true)
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TransportPillButton(
+                                            icon = Icons.Rounded.SkipPrevious,
+                                            contentDesc = "Previous",
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onMediaAction("prev") },
+                                        )
+                                        TransportPillButton(
+                                            icon = if (activePlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDesc = "Play Pause",
+                                            tint = NensColors.OledBlack,
+                                            bg = ambientColor,
+                                            modifier = Modifier.weight(1.35f),
+                                            onClick = { onMediaAction("play_pause") },
+                                        )
+                                        TransportPillButton(
+                                            icon = Icons.Rounded.SkipNext,
+                                            contentDesc = "Next",
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onMediaAction("next") },
+                                        )
+                                    }
+
+                                    Spacer(Modifier.height(10.dp))
+                                    NensPillChip(
+                                        label = if (state.pcAudioStreaming) {
+                                            "PC Audio -> Phone · Live (Tap to Stop)"
+                                        } else {
+                                            "Listen to PC Audio on Phone"
+                                        },
+                                        selected = state.pcAudioStreaming,
+                                        accent = NensColors.AccentEmerald,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = onTogglePcAudioStream,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // System Volume & Screen Brightness Card
+                    item {
+                        var volLive by remember(st?.volumePct) {
+                            mutableIntStateOf(st?.volumePct ?: 50)
+                        }
+                        val brFromServer = st?.brightnessPct
+                        var brLive by remember(brFromServer) {
+                            mutableIntStateOf(brFromServer ?: 80)
+                        }
+
+                        NensCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (st?.muted == true) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                        contentDescription = null,
+                                        tint = if (st?.muted == true) NensColors.AccentRose else NensColors.AccentCyan,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (st?.muted == true) "System Volume · Muted" else "System Volume · $volLive%",
+                                        style = TabularStyle,
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                NensPillChip(
+                                    label = if (st?.muted == true) "Muted" else "Mute",
+                                    selected = st?.muted == true,
+                                    accent = NensColors.AccentRose,
+                                    onClick = onToggleMute,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            NensCapsuleSlider(
+                                value = volLive,
+                                enabled = cfg != null,
+                                accentColor = if (st?.muted == true) NensColors.AccentRose else NensColors.AccentCyan,
+                                onDragStateChanged = onVolumeDragState,
+                                onValueChangeLive = { volLive = it },
+                                onValueCommit = onVolumeCommit,
+                            )
+
+                            if (brFromServer != null) {
+                                Spacer(Modifier.height(12.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BrightnessHigh,
+                                        contentDescription = null,
+                                        tint = NensColors.AccentAmber,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Screen Brightness · $brLive%",
+                                        style = TabularStyle,
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                NensCapsuleSlider(
+                                    value = brLive,
+                                    enabled = cfg != null,
+                                    accentColor = NensColors.AccentAmber,
+                                    onDragStateChanged = onBrightnessDragState,
+                                    onValueChangeLive = {
+                                        brLive = it
+                                        onBrightnessLive(it)
+                                    },
+                                    onValueCommit = onBrightnessCommit,
+                                )
+                            }
+                        }
+                    }
+
+                    // Audio Output Switcher Card
+                    item {
+                        NensCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Headphones,
+                                        contentDescription = null,
+                                        tint = NensColors.AccentCyan,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Audio Output",
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                NensPillChip(
+                                    label = "Scan",
+                                    selected = false,
+                                    onClick = onScanOutputs,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            if (state.audioOutputs.isEmpty()) {
+                                Text(
+                                    text = "Tap Scan to enumerate Windows audio endpoints.",
+                                    color = NensColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            } else {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(state.audioOutputs, key = { it.id }) { dev ->
+                                        NensPillChip(
+                                            label = if (dev.isDefault) "● ${dev.name}" else dev.name,
+                                            selected = dev.isDefault,
+                                            accent = NensColors.AccentEmerald,
+                                            onClick = { onSelectAudioOutput(dev.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Action Row -> Per-App Volume Mixer Sheet & PC Power Controls Sheet
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            NensCard(
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(14.dp),
+                                onClick = {
+                                    onSyncAppVolumes()
+                                    showMixerSheet = true
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "App Mixer",
+                                    color = NensColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "${state.appVolumes.size} WASAPI app(s)",
+                                    style = TabularStyle,
+                                    color = NensColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            NensCard(
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(14.dp),
+                                onClick = { showPowerSheet = true },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentRose,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "PC Power",
+                                    color = NensColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Lock, Sleep, Restart",
+                                    color = NensColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMixerSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMixerSheet = false },
+            sheetState = sheetState,
+            containerColor = NensColors.CardSurface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Per-App Volume Mixer",
+                        color = NensColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    NensPillChip(
+                        label = "Sync",
+                        selected = true,
+                        onClick = onSyncAppVolumes,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                if (state.appVolumes.isEmpty()) {
+                    Text(
+                        text = "No active WASAPI audio sessions reported by PC.",
+                        color = NensColors.TextSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 18.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(state.appVolumes, key = { it.pid }) { app ->
+                            AppMixerRowCard(
+                                app = app,
+                                onDragState = onAppDragState,
+                                onCommit = { pct -> onAppVolumeCommit(app.pid, pct) },
+                                onToggleMute = { onAppToggleMute(app.pid, !app.muted) },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showPowerSheet) {
+        val options = remember {
+            listOf(
+                PowerOption("lock", "Lock PC", "Locks Windows session immediately", Icons.Rounded.Lock, false),
+                PowerOption("monitor_off", "Display Off", "Turns off PC monitors", Icons.Rounded.DesktopAccessDisabled, false),
+                PowerOption("sleep", "Sleep", "Suspends PC (Wake-on-LAN ready on S3)", Icons.Rounded.NightlightRound, false),
+                PowerOption("restart", "Restart", "Reboots Windows after 1.5s", Icons.Rounded.RestartAlt, true),
+                PowerOption("shutdown", "Shutdown", "Powers off Windows cleanly", Icons.Rounded.PowerSettingsNew, true),
+            )
+        }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showPowerSheet = false },
+            sheetState = sheetState,
+            containerColor = NensColors.CardSurface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "PC Power & Screen",
+                    color = NensColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                options.forEach { opt ->
+                    NensCard(
+                        containerColor = NensColors.CardSurfaceHi,
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(14.dp),
+                        onClick = {
+                            showPowerSheet = false
+                            pendingPowerConfirm = opt
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = opt.icon,
+                                contentDescription = opt.label,
+                                tint = if (opt.destructive) NensColors.AccentRose else NensColors.AccentCyan,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = opt.label,
+                                    color = if (opt.destructive) NensColors.AccentRose else NensColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = opt.subtitle,
+                                    color = NensColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                NensCard(
+                    containerColor = NensColors.CardSurfaceHi,
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(14.dp),
+                    onClick = {
+                        showPowerSheet = false
+                        onQuickScreenshot()
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenshotMonitor,
+                            contentDescription = "Screenshot PC",
+                            tint = NensColors.AccentEmerald,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Screenshot PC (Full Resolution)",
+                                color = NensColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Capture live Windows screen to Save or Share",
+                                color = NensColors.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+
+    pendingPowerConfirm?.let { opt ->
+        NensConfirmSheet(
+            title = "Confirm ${opt.label}",
+            message = "${opt.subtitle}. Send '${opt.label}' command to ${cfg?.pcName ?: "your PC"}?",
+            confirmLabel = opt.label,
+            destructive = opt.destructive,
+            onConfirm = { onPowerAction(opt.action) },
+            onDismiss = { pendingPowerConfirm = null },
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingHeroContent(
+    title: String,
+    subtitle: String,
+    albumArt: android.graphics.Bitmap?,
+    accent: Color,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (albumArt != null) {
+            Image(
+                bitmap = albumArt.asImageBitmap(),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(18.dp)),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(NensColors.CardSurfaceHi),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Speaker,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = NensColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                color = NensColors.TextSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransportPillButton(
+    icon: ImageVector,
+    contentDesc: String,
+    modifier: Modifier = Modifier,
+    tint: Color = NensColors.TextPrimary,
+    bg: Color = NensColors.CardSurfaceHi,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = bg,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDesc,
+                tint = tint,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppMixerRowCard(
+    app: AppAudioSessionItem,
+    onDragState: (Boolean) -> Unit,
+    onCommit: (Int) -> Unit,
+    onToggleMute: () -> Unit,
+) {
+    var liveVol by remember(app.pid, app.volumePct) { mutableIntStateOf(app.volumePct) }
+    NensCard(
+        containerColor = NensColors.CardSurfaceHi,
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = app.displayName.ifBlank { app.processName },
+                color = NensColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (app.muted) "Muted" else "$liveVol%",
+                style = TabularStyle,
+                color = if (app.muted) NensColors.AccentRose else NensColors.TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.width(8.dp))
+            NensPillChip(
+                label = if (app.muted) "Unmute" else "Mute",
+                selected = app.muted,
+                accent = NensColors.AccentRose,
+                onClick = onToggleMute,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        // Live WASAPI VU Peak Meter hairline bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(NensColors.CardSurface),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(app.peakLevel.coerceIn(0f, 1f))
+                    .height(3.dp)
+                    .background(NensColors.AccentEmerald),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        NensCapsuleSlider(
+            value = liveVol,
+            accentColor = if (app.muted) NensColors.AccentRose else NensColors.AccentCyan,
+            onDragStateChanged = onDragState,
+            onValueChangeLive = { liveVol = it },
+            onValueCommit = onCommit,
+        )
+    }
+}
+
+@Composable
+private fun SmartOfflineRemoteView(
+    pcName: String,
+    lastSeenText: String,
+    hasMac: Boolean,
+    wakeInProgress: Boolean,
+    wakeStatusMsg: String?,
+    onWakePc: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val pulse = rememberInfiniteTransition(label = "wakePulse")
+    val glowAlpha by pulse.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.65f,
+        animationSpec = infiniteRepeatable(tween(1000), RepeatMode.Reverse),
+        label = "wakeGlow",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        NensCard(
+            containerColor = NensColors.CardSurface,
+            borderColor = NensColors.AccentCyan.copy(alpha = if (wakeInProgress) glowAlpha else 0.14f),
+            contentPadding = PaddingValues(24.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(NensColors.AccentCyan.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = NensColors.AccentCyan,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "$pcName is Offline",
+                color = NensColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Last seen $lastSeenText",
+                color = NensColors.TextSecondary,
+                fontSize = 13.sp,
+            )
+            if (!wakeStatusMsg.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = wakeStatusMsg,
+                    color = NensColors.AccentAmber,
+                    fontSize = 12.sp,
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = onWakePc,
+                enabled = hasMac && !wakeInProgress,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NensColors.AccentCyan,
+                    contentColor = NensColors.OledBlack,
+                    disabledContainerColor = NensColors.CardSurfaceHi,
+                    disabledContentColor = NensColors.TextMuted,
+                ),
+            ) {
+                Text(
+                    text = when {
+                        !hasMac -> "No MAC Address (Re-Pair Once)"
+                        wakeInProgress -> "Waking $pcName..."
+                        else -> "Wake PC (Start)"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NensColors.CardSurfaceHi,
+                    contentColor = NensColors.TextPrimary,
+                ),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Retry Now", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}

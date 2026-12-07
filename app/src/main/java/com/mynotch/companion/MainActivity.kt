@@ -1,22 +1,19 @@
 package com.mynotch.companion
 
 import android.Manifest
-import android.animation.ObjectAnimator
-import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Color as AndroidColor
 import android.net.ConnectivityManager
-import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -26,63 +23,94 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
-import android.view.animation.OvershootInterpolator
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.util.LruCache
+import android.util.Size
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.mynotch.companion.ui.components.NensNavItem
+import com.mynotch.companion.ui.components.NensSpringBottomBar
+import com.mynotch.companion.ui.screens.CompanionSettingsState
+import com.mynotch.companion.ui.screens.HomeScreen
+import com.mynotch.companion.ui.screens.NensUiState
+import com.mynotch.companion.ui.screens.PermissionsHealthState
+import com.mynotch.companion.ui.screens.RemoteScreen
+import com.mynotch.companion.ui.screens.SettingsScreen
+import com.mynotch.companion.ui.screens.TrackpadScreen
+import com.mynotch.companion.ui.theme.NensTheme
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
-    internal val ioExec = Executors.newSingleThreadExecutor()
-    internal val tpExec = Executors.newSingleThreadExecutor()
-    internal val mediaExec = Executors.newFixedThreadPool(2)
-    internal val mainHandler = Handler(Looper.getMainLooper())
 
-    internal val homeCtrl = HomeTabController(this)
-    internal val remoteCtrl = RemoteTabController(this)
-    internal val trackpadCtrl = TrackpadTabController(this)
-    internal val settingsCtrl = SettingsLabTabController(this)
+    private val ioExec = Executors.newSingleThreadExecutor()
+    private val tpExec = Executors.newSingleThreadExecutor()
+    private val mediaExec = Executors.newFixedThreadPool(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var activeTab = 0
-    private val navTabs = arrayOfNulls<TextView>(4)
-    private lateinit var navIndicator: View
-    private lateinit var navShell: FrameLayout
-    internal lateinit var swipeRefresh: SwipeRefreshLayout
-    private val pageContainers = arrayOfNulls<LinearLayout>(4)
+    private val uiState = MutableStateFlow(NensUiState())
+    private val activeTabFlow = MutableStateFlow(0)
 
-    private var tabSwipeDownX = 0f
-    private var tabSwipeDownY = 0f
-    private var tabSwipeTracking = false
+    private var tpSocket: HybridClient.TrackpadSocketClient? = null
+    private var lastVolCommitMs = 0L
+    private var volDragging = false
+    private var lastBrightnessCommitMs = 0L
+    private var lastBrightnessLiveMs = 0L
+    private var brightnessDragging = false
+    private var lastAppMixCommitMs = 0L
+    private var appDragging = false
+    private var lastArtKey = ""
 
-    private lateinit var titleSubTv: TextView
-    private lateinit var pairBtn: Button
-
-    private var mainNetCallback: ConnectivityManager.NetworkCallback? = null
     private val mainNetGen = AtomicLong(0L)
+    private val wakeAttemptGen = AtomicLong(0L)
+    private var mainNetCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val transferThumbCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshStateFromPrefs()
+        }
+    }
+
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             pingNow(silent = true)
@@ -91,428 +119,263 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val stateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            refreshUi()
-        }
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { refreshStateFromPrefs() }
+
+    private val galleryPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshStateFromPrefs()
+        toast(if (granted) "Gallery permission granted ✓" else "Gallery permission denied")
     }
 
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) sendUris(uris)
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        val cfg = Prefs.getPairedPc(this) ?: return@registerForActivityResult
+        ioExec.execute {
+            var okCount = 0
+            for (u in uris) {
+                runCatching {
+                    val rec = HybridClient.sendUriToPc(this, cfg, u) { _, _, _ -> }
+                    Prefs.appendHistory(this, rec)
+                    okCount++
+                }
+            }
+            mainHandler.post {
+                refreshStateFromPrefs()
+                toast("Sent $okCount/${uris.size} file(s) to ${cfg.pcName} ✓")
+            }
+        }
     }
 
-    private val notifPermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) {}
-
-    private val galleryPermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        refreshUi()
-        val msg = if (granted) "Gallery sync enabled ✓" else "Gallery permission denied"
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+        )
         super.onCreate(savedInstanceState)
+
         MyNotchReceiverService.ensureChannels(this)
+        HybridClient.strictEncryptionEnabled = Prefs.isStrictEncryptionEnabled(this)
+        if (Prefs.getPairedPc(this) != null) {
+            MyNotchReceiverService.start(this)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        val d = resources.displayMetrics.density
-        val pad = (18 * d).toInt()
-        val btnH = (48 * d).toInt()
+        refreshStateFromPrefs()
 
-        val rootFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        setContent {
+            val st by uiState.collectAsState()
+            val curTab by activeTabFlow.collectAsState()
+            val pagerState = rememberPagerState(initialPage = curTab, pageCount = { 4 })
+            val scope = rememberCoroutineScope()
 
-        val mainScroll = ScrollView(this).apply {
-            setBackgroundColor(Color.BLACK)
-            isFillViewport = true
-        }
-        val scrollBody = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, (16 * d).toInt(), pad, (108 * d).toInt())
-        }
-
-        // Top Header
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val brandTv = TextView(this).apply {
-            text = "Nens Companion"
-            textSize = 25f
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setTypeface(null, Typeface.BOLD)
-        }
-        titleSubTv = TextView(this).apply {
-            text = "Connect to PC"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#94A3B8"))
-        }
-        titleCol.addView(brandTv)
-        titleCol.addView(titleSubTv)
-
-        pairBtn = Button(this).apply {
-            text = "Scan QR"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E0F2FE"))
-            setBackgroundResource(R.drawable.pill_chip)
-            setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
-            setOnClickListener { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) }
-        }
-        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(pairBtn)
-        scrollBody.addView(headerRow, marginBottom((14 * d).toInt()))
-
-        // Build 4 Tab Containers
-        val homeTab = homeCtrl.build(d, pad, btnH)
-        val remoteTab = remoteCtrl.build(d, pad)
-        val trackpadTab = trackpadCtrl.build(d, pad)
-        val settingsTab = settingsCtrl.build(d, pad)
-
-        pageContainers[0] = homeTab
-        pageContainers[1] = remoteTab
-        pageContainers[2] = trackpadTab
-        pageContainers[3] = settingsTab
-
-        scrollBody.addView(homeTab)
-        scrollBody.addView(remoteTab)
-        scrollBody.addView(trackpadTab)
-        scrollBody.addView(settingsTab)
-
-        mainScroll.addView(scrollBody)
-        swipeRefresh = SwipeRefreshLayout(this).apply {
-            setProgressBackgroundColorSchemeColor(Color.parseColor("#121214"))
-            setColorSchemeColors(Color.parseColor("#38BDF8"), Color.parseColor("#34D399"))
-            addView(mainScroll)
-            setOnRefreshListener {
-                HapticHelper.tap(this)
-                refreshAllDashboardData()
-            }
-        }
-        rootFrame.addView(swipeRefresh, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ))
-
-        // Spring-Animated Floating Bottom Navigation Capsule
-        val navPad = (6 * d).toInt()
-        navShell = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E6121214"))
-                cornerRadius = 28 * d
-            }
-            setPadding(navPad, navPad, navPad, navPad)
-        }
-        navIndicator = View(this).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#27272E"))
-                cornerRadius = 22 * d
-            }
-        }
-        navShell.addView(navIndicator, FrameLayout.LayoutParams(100, (38 * d).toInt(), Gravity.START or Gravity.CENTER_VERTICAL))
-
-        val navRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val tabLabels = arrayOf("Home", "Remote", "Trackpad", "Settings")
-        for (i in tabLabels.indices) {
-            val tv = TextView(this).apply {
-                text = tabLabels[i]
-                textSize = 12.5f
-                gravity = Gravity.CENTER
-                setTypeface(null, Typeface.BOLD)
-                setPadding((8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt())
-                setOnClickListener {
-                    HapticHelper.tap(it)
-                    selectTab(i, animate = true)
+            LaunchedEffect(pagerState.currentPage) {
+                if (activeTabFlow.value != pagerState.currentPage) {
+                    onTabSelected(pagerState.currentPage)
                 }
             }
-            navTabs[i] = tv
-            navRow.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        navShell.addView(navRow, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        navShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            positionNavIndicator(activeTab, animate = false)
-        }
 
-        rootFrame.addView(navShell, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM,
-        ).apply {
-            marginStart = (16 * d).toInt()
-            marginEnd = (16 * d).toInt()
-            bottomMargin = (14 * d).toInt()
-        })
-
-        setContentView(rootFrame)
-        NetworkHelper.applySafeInsets(
-            this,
-            scrollBody,
-            applyBottomPadding = true,
-            floatingBottomView = navShell,
-            floatingBottomBaseMargin = (14 * d).toInt(),
-        )
-        selectTab(0, animate = false)
-
-        if (Prefs.getPairedPc(this) != null) {
-            MyNotchReceiverService.start(this)
-        }
-    }
-
-    internal fun sectionTitle(txt: String): TextView = TextView(this).apply {
-        text = txt
-        textSize = 15f
-        setTextColor(Color.WHITE)
-        setTypeface(null, Typeface.BOLD)
-        setPadding(0, 0, 0, (4 * resources.displayMetrics.density).toInt())
-    }
-
-    internal fun bodyLabel(txt: String): TextView = TextView(this).apply {
-        text = txt
-        textSize = 12.5f
-        setTextColor(Color.parseColor("#94A3B8"))
-    }
-
-    internal fun marginBottom(px: Int) = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-    ).apply { bottomMargin = px }
-
-    internal fun launchFilePicker() {
-        pickFilesLauncher.launch(arrayOf("*/*"))
-    }
-
-    internal fun launchGalleryPermission(perm: String) {
-        galleryPermLauncher.launch(perm)
-    }
-
-    private fun positionNavIndicator(idx: Int, animate: Boolean) {
-        if (!::navShell.isInitialized || !::navIndicator.isInitialized) return
-        val pad = navShell.paddingLeft
-        val innerW = (navShell.width - pad * 2).coerceAtLeast(40)
-        val tabW = innerW / 4f
-        val lp = navIndicator.layoutParams
-        if (lp.width != tabW.roundToInt()) {
-            lp.width = tabW.roundToInt()
-            navIndicator.layoutParams = lp
-        }
-        val targetX = idx * tabW
-        if (animate) {
-            ObjectAnimator.ofFloat(navIndicator, View.TRANSLATION_X, targetX).apply {
-                duration = 260L
-                interpolator = OvershootInterpolator(0.85f)
-                start()
+            val navItems = remember {
+                listOf(
+                    NensNavItem("Home", Icons.Rounded.Home),
+                    NensNavItem("Remote", Icons.Rounded.Tune),
+                    NensNavItem("Trackpad", Icons.Rounded.TouchApp),
+                    NensNavItem("Settings", Icons.Rounded.Settings),
+                )
             }
-        } else {
-            navIndicator.translationX = targetX
-        }
-    }
 
-    internal fun selectTab(idx: Int, animate: Boolean = true) {
-        activeTab = idx
-        if (idx != 2 && trackpadCtrl.tpScreenOn) {
-            trackpadCtrl.toggleEmbeddedScreen(false)
-        }
-        for (i in pageContainers.indices) {
-            val page = pageContainers[i]
-            if (page != null) {
-                if (i == idx) {
-                    if (page.visibility != View.VISIBLE) {
-                        page.visibility = View.VISIBLE
-                        if (animate) {
-                            page.alpha = 0f
-                            page.translationY = 10f
-                            page.animate().alpha(1f).translationY(0f).setDuration(170L).start()
-                        } else {
-                            page.alpha = 1f
-                            page.translationY = 0f
+            NensTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = pagerState.currentPage != 2,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        when (page) {
+                            0 -> HomeScreen(
+                                state = st,
+                                onRefresh = ::refreshAllDashboardData,
+                                onScanQr = { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) },
+                                onPing = { pingNow(silent = false) },
+                                onOpenRemoteTab = {
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                                onMediaAction = { act -> sendRemote(act) },
+                                onOpenPcFiles = { startActivity(Intent(this@MainActivity, PcFilesActivity::class.java)) },
+                                onOpenClipboardHistory = { startActivity(Intent(this@MainActivity, ClipboardHistoryActivity::class.java)) },
+                                onOpenFocusMixer = { startActivity(Intent(this@MainActivity, FocusMixerActivity::class.java)) },
+                                onScanDocument = {
+                                    startActivity(Intent(this@MainActivity, ContinuityCameraActivity::class.java).putExtra("scan_doc", true))
+                                },
+                                onOpenWebcam = { startActivity(Intent(this@MainActivity, WirelessWebcamActivity::class.java)) },
+                                onOpenVoiceMemo = { startActivity(Intent(this@MainActivity, VoiceMemoActivity::class.java)) },
+                                onQuickScreenshot = ::captureAndPreviewPcScreenshot,
+                                onSendFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
+                                onPushClipboard = ::pushClipboardNow,
+                                onOpenTrackpadActivity = { startActivity(Intent(this@MainActivity, TrackpadActivity::class.java)) },
+                                onOpenTransfer = ::openTransferRecord,
+                                loadTransferThumb = ::loadTransferThumbSuspend,
+                                onSaveScreenshot = ::saveScreenshotToGallery,
+                                onShareScreenshot = ::shareScreenshotBitmap,
+                                onDismissScreenshot = { uiState.update { it.copy(screenshotPreview = null) } },
+                            )
+
+                            1 -> RemoteScreen(
+                                state = st,
+                                onRefresh = {
+                                    uiState.update { it.copy(isRefreshing = true) }
+                                    refreshRemoteStatus()
+                                    refreshAppVolumes()
+                                    refreshAudioOutputs()
+                                },
+                                onWakePc = ::triggerWakeOnLan,
+                                onRetryOnline = {
+                                    uiState.update { it.copy(wakeStatusMsg = "Checking PC connection...") }
+                                    refreshRemoteStatus()
+                                },
+                                onSelectMediaSession = { sid ->
+                                    uiState.update { it.copy(selectedSessionId = sid) }
+                                    fetchAlbumArtIfNeeded()
+                                },
+                                onMediaAction = { act -> sendRemote(act) },
+                                onTogglePcAudioStream = ::togglePcAudioStream,
+                                onVolumeDragState = { dragging -> volDragging = dragging },
+                                onVolumeCommit = { pct ->
+                                    lastVolCommitMs = SystemClock.elapsedRealtime()
+                                    sendRemote("volume", pct)
+                                },
+                                onToggleMute = { sendRemote("mute") },
+                                onBrightnessDragState = { dragging -> brightnessDragging = dragging },
+                                onBrightnessLive = ::sendBrightnessLiveThrottled,
+                                onBrightnessCommit = { pct ->
+                                    lastBrightnessCommitMs = SystemClock.elapsedRealtime()
+                                    sendBrightnessCommit(pct)
+                                },
+                                onScanOutputs = ::refreshAudioOutputs,
+                                onSelectAudioOutput = ::selectAudioOutput,
+                                onSyncAppVolumes = ::refreshAppVolumes,
+                                onAppDragState = { dragging -> appDragging = dragging },
+                                onAppVolumeCommit = ::commitAppVolume,
+                                onAppToggleMute = ::toggleAppMute,
+                                onPowerAction = { act -> sendRemote(act) },
+                                onQuickScreenshot = ::captureAndPreviewPcScreenshot,
+                            )
+
+                            2 -> TrackpadScreen(
+                                state = st,
+                                isActiveTab = pagerState.currentPage == 2,
+                                tpExec = tpExec,
+                                ensureSocket = ::ensureTrackpadSocket,
+                                onRefreshMonitors = ::loadMonitors,
+                                onToggleSharp = { sharp ->
+                                    Prefs.setStreamSharpMode(this@MainActivity, sharp)
+                                    refreshStateFromPrefs()
+                                },
+                                onToggleDirectTouch = { direct ->
+                                    Prefs.setDirectTouchMode(this@MainActivity, direct)
+                                    refreshStateFromPrefs()
+                                },
+                                onSensitivityChange = { sens ->
+                                    Prefs.setTrackpadSensitivity(this@MainActivity, sens)
+                                    refreshStateFromPrefs()
+                                },
+                                onOpenFullscreen = { startScreen, monIdx ->
+                                    startActivity(
+                                        Intent(this@MainActivity, TrackpadActivity::class.java)
+                                            .putExtra("start_screen", startScreen)
+                                            .putExtra("monitor_index", monIdx),
+                                    )
+                                },
+                            )
+
+                            else -> SettingsScreen(
+                                state = st,
+                                onGrantNotifications = { openSettingsIntent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) },
+                                onGrantAccessibility = {
+                                    toast("Enable 'Nens Auto-Sync Clipboard' under Downloaded Apps")
+                                    openSettingsIntent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                },
+                                onGrantBatteryExemption = ::requestBatteryExemption,
+                                onGrantGallery = { galleryPermLauncher.launch(PhoneGalleryHelper.requiredPermission()) },
+                                onGrantOverlay = ::openOverlayPermissionSettings,
+                                onCopyReadLogsCmd = ::copyReadLogsCommand,
+                                onToggleStrictEncryption = { on ->
+                                    Prefs.setStrictEncryptionEnabled(this@MainActivity, on)
+                                    HybridClient.strictEncryptionEnabled = on
+                                    refreshStateFromPrefs()
+                                },
+                                onRePairQr = { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) },
+                                onUnpairConfirm = ::unpairAndClearToken,
+                                onToggleAutoClipSync = { on ->
+                                    Prefs.setAutoClipSyncEnabled(this@MainActivity, on)
+                                    refreshStateFromPrefs()
+                                },
+                                onToggleAutoScreenshotSync = { on ->
+                                    if (on && !PhoneGalleryHelper.hasGalleryPermission(this@MainActivity)) {
+                                        galleryPermLauncher.launch(PhoneGalleryHelper.requiredPermission())
+                                    }
+                                    Prefs.setAutoScreenshotSyncEnabled(this@MainActivity, on)
+                                    refreshStateFromPrefs()
+                                },
+                                onToggleNotifForwarding = { on ->
+                                    Prefs.setNotifForwardEnabled(this@MainActivity, on)
+                                    refreshStateFromPrefs()
+                                },
+                                onOpenMutedAppsDialog = ::showMutedAppsDialog,
+                                onTogglePcBatteryAlerts = { on ->
+                                    Prefs.setPcBatteryAlertsEnabled(this@MainActivity, on)
+                                    refreshStateFromPrefs()
+                                },
+                                onTrackpadSensitivityCommit = { sens ->
+                                    Prefs.setTrackpadSensitivity(this@MainActivity, sens)
+                                    refreshStateFromPrefs()
+                                },
+                                onRunTestLabTool = ::runTestLabTool,
+                            )
                         }
                     }
-                } else {
-                    page.visibility = View.GONE
-                }
-            }
-            navTabs[i]?.setTextColor(Color.parseColor(if (i == idx) "#FFFFFF" else "#64748B"))
-        }
-        if (::swipeRefresh.isInitialized) {
-            swipeRefresh.isEnabled = (idx == 0 || idx == 1)
-        }
-        positionNavIndicator(idx, animate)
-        if (idx == 1) {
-            refreshRemoteStatus()
-            remoteCtrl.refreshAppVolumes()
-            remoteCtrl.refreshAudioOutputs()
-        }
-        if (idx == 2) trackpadCtrl.loadEmbeddedMonitors()
-    }
 
-    private fun hitTestView(view: View?, rawX: Float, rawY: Float): Boolean {
-        if (view == null || !view.isShown) return false
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        return rawX >= loc[0] && rawX <= loc[0] + view.width && rawY >= loc[1] && rawY <= loc[1] + view.height
-    }
-
-    private fun isTouchInsideSwipeExcludedControl(v: View, rawX: Float, rawY: Float): Boolean {
-        if (!v.isShown) return false
-        if (v is AppleCapsuleSliderView || v is HorizontalScrollView) {
-            return hitTestView(v, rawX, rawY)
-        }
-        if (v is ViewGroup) {
-            for (i in 0 until v.childCount) {
-                if (isTouchInsideSwipeExcludedControl(v.getChildAt(i), rawX, rawY)) {
-                    return true
+                    NensSpringBottomBar(
+                        items = navItems,
+                        selectedIndex = pagerState.currentPage,
+                        onSelect = { idx ->
+                            scope.launch { pagerState.animateScrollToPage(idx) }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
         }
-        return false
-    }
-
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val d = resources.displayMetrics.density
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val blocked = (activeTab == 2 && hitTestView(trackpadCtrl.tpSurface, ev.rawX, ev.rawY)) ||
-                    (activeTab == 1 && hitTestView(remoteCtrl.remoteMediaContent, ev.rawX, ev.rawY) && remoteCtrl.lastSessions.size > 1) ||
-                    isTouchInsideSwipeExcludedControl(window.decorView, ev.rawX, ev.rawY)
-                tabSwipeTracking = !blocked
-                tabSwipeDownX = ev.rawX
-                tabSwipeDownY = ev.rawY
-            }
-            MotionEvent.ACTION_UP -> {
-                if (tabSwipeTracking) {
-                    tabSwipeTracking = false
-                    val dx = ev.rawX - tabSwipeDownX
-                    val dy = ev.rawY - tabSwipeDownY
-                    if (abs(dx) > 72f * d && abs(dx) > abs(dy) * 1.55f) {
-                        val nextTab = (activeTab + if (dx < 0f) 1 else -1).coerceIn(0, 3)
-                        if (nextTab != activeTab) {
-                            HapticHelper.tap(navShell)
-                            selectTab(nextTab, animate = true)
-                            return true
-                        }
-                    }
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                tabSwipeTracking = false
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-
-    private fun refreshAllDashboardData() {
-        val cfg = Prefs.getPairedPc(this)
-        if (cfg == null) {
-            swipeRefresh.isRefreshing = false
-            return
-        }
-        pingNow(silent = true)
-        refreshRemoteStatus()
-        if (activeTab == 1) {
-            remoteCtrl.refreshAppVolumes()
-            remoteCtrl.refreshAudioOutputs()
-        }
-        mainHandler.postDelayed({
-            if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
-        }, 1200L)
     }
 
     override fun onStart() {
         super.onStart()
         val filter = IntentFilter(MyNotchReceiverService.ACTION_BROADCAST_STATE)
-        ContextCompat.registerReceiver(
-            this,
-            stateReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        refreshUi()
+        ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        refreshStateFromPrefs()
         pingNow(silent = true)
         refreshRemoteStatus()
-        if (activeTab == 1) remoteCtrl.refreshAppVolumes()
+        if (activeTabFlow.value == 1) {
+            refreshAppVolumes()
+            refreshAudioOutputs()
+        }
         registerMainNetworkWatcher()
         mainHandler.removeCallbacks(heartbeatRunnable)
         mainHandler.postDelayed(heartbeatRunnable, 30_000L)
     }
 
-    private fun registerMainNetworkWatcher() {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        if (mainNetCallback != null) return
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = scheduleMainReconnect()
-            override fun onLost(network: Network) = scheduleMainReconnect()
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleMainReconnect()
-        }
-        mainNetCallback = cb
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        runCatching { cm.registerNetworkCallback(req, cb) }
-    }
-
-    private fun unregisterMainNetworkWatcher() {
-        val cb = mainNetCallback ?: return
-        mainNetCallback = null
-        runCatching {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            cm.unregisterNetworkCallback(cb)
-        }
-    }
-
-    private fun scheduleMainReconnect() {
-        val gen = mainNetGen.incrementAndGet()
-        val delays = longArrayOf(450L, 2_000L, 5_000L)
-        fun attempt(idx: Int) {
-            if (idx >= delays.size || mainNetGen.get() != gen) return
-            mainHandler.postDelayed({
-                if (mainNetGen.get() != gen) return@postDelayed
-                val cfg = Prefs.getPairedPc(this) ?: return@postDelayed
-                ioExec.execute {
-                    val ok = runCatching {
-                        HybridClient.sendHello(this, cfg, isPair = false)
-                        HybridClient.fetchPcRemoteStatus(this, cfg)
-                    }.isSuccess
-                    if (ok) {
-                        runOnUiThread {
-                            refreshUi()
-                            refreshRemoteStatus()
-                        }
-                    } else {
-                        attempt(idx + 1)
-                    }
-                }
-            }, delays[idx])
-        }
-        attempt(0)
-    }
-
-    override fun onPause() {
-        super.onPause()
-        trackpadCtrl.stopEmbeddedScreenStream()
-    }
-
     override fun onResume() {
         super.onResume()
-        refreshUi()
-        remoteCtrl.updatePcAudioButtonUi()
-        if (activeTab == 2 && trackpadCtrl.tpScreenOn) {
-            trackpadCtrl.startEmbeddedScreenStream()
-        }
+        refreshStateFromPrefs()
+        uiState.update { it.copy(pcAudioStreaming = PcAudioStreamPlayer.isStreaming()) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -535,273 +398,785 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        trackpadCtrl.destroy()
+        wakeAttemptGen.incrementAndGet()
+        mainNetGen.incrementAndGet()
+        tpExec.execute {
+            runCatching { tpSocket?.close() }
+            tpSocket = null
+        }
         PcAudioStreamPlayer.stop()
         tpExec.shutdown()
         mediaExec.shutdownNow()
         ioExec.shutdownNow()
-        homeCtrl.evictCache()
+        transferThumbCache.evictAll()
         super.onDestroy()
     }
 
-    internal fun confirmPowerAction(
-        title: String,
-        message: String,
-        confirmLabel: String,
-        action: String,
-        destructive: Boolean = false,
-    ) {
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(confirmLabel) { _, _ ->
-                HapticHelper.tap(window.decorView)
-                sendRemote(action)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-        if (destructive) {
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.parseColor("#F43F5E"))
+    private fun onTabSelected(idx: Int) {
+        activeTabFlow.value = idx
+        if (idx == 1) {
+            refreshRemoteStatus()
+            refreshAppVolumes()
+            refreshAudioOutputs()
+        } else if (idx == 2) {
+            loadMonitors()
         }
     }
 
-    internal fun pingNow(silent: Boolean = false) {
-        val cfg = Prefs.getPairedPc(this) ?: return
-        ioExec.execute {
-            try {
-                val (route, ms) = HybridClient.measurePingMs(this, cfg)
-                runOnUiThread {
-                    refreshUi()
-                    if (!silent) Toast.makeText(this, "${cfg.pcName} · $route (${ms}ms) ✓", Toast.LENGTH_SHORT).show()
-                }
-            } catch (t: Throwable) {
-                Prefs.setLastRouteStatus(this, "Offline")
-                runOnUiThread {
-                    refreshUi()
-                    if (!silent) Toast.makeText(this, "PC offline: ${t.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    private fun sendUris(uris: List<Uri>) {
-        val cfg = Prefs.getPairedPc(this)
-        if (cfg == null) {
-            Toast.makeText(this, "Pair your PC first", Toast.LENGTH_SHORT).show()
-            return
-        }
-        Toast.makeText(this, "Sending ${uris.size} file(s) to ${cfg.pcName}...", Toast.LENGTH_SHORT).show()
-        ioExec.execute {
-            try {
-                var lastRoute = "Wi-Fi"
-                for (u in uris) {
-                    val rec = HybridClient.sendUriToPc(this, cfg, u) { _, _, _ -> }
-                    lastRoute = rec.route
-                }
-                runOnUiThread {
-                    refreshUi()
-                    Toast.makeText(this, "Sent via $lastRoute ✓", Toast.LENGTH_SHORT).show()
-                }
-            } catch (t: Throwable) {
-                runOnUiThread {
-                    Toast.makeText(this, "Send error: ${t.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    internal fun requestBatteryExemption() {
-        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:$packageName")
-        }
-        runCatching { startActivity(intent) }.onFailure {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }
-    }
-
-    internal fun refreshUi() {
+    private fun refreshStateFromPrefs() {
         val cfg = Prefs.getPairedPc(this)
         val ips = NetworkHelper.detectLocalIps()
-        if (cfg == null) {
-            titleSubTv.text = "Connect to PC"
-            pairBtn.text = "Scan QR"
-        } else {
-            val st = Prefs.getLastRouteStatus(this)
-            titleSubTv.text = "${cfg.pcName} · $st"
-            pairBtn.text = "Re-Pair"
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        val batUnrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val strictEnc = Prefs.isStrictEncryptionEnabled(this)
+        HybridClient.strictEncryptionEnabled = strictEnc
+
+        if (cfg != null && tpSocket == null) {
+            // Leave lazy initialization to first touch; recreate on token change is handled by unpair/re-pair
         }
-        homeCtrl.refresh(cfg, ips)
-        remoteCtrl.refreshHeaderForConfig(cfg)
-        settingsCtrl.refresh()
+
+        uiState.update { cur ->
+            cur.copy(
+                pairedPc = cfg,
+                localIps = ips,
+                phoneName = NetworkHelper.deviceName(this),
+                phoneBatteryPct = NetworkHelper.batteryPercent(this),
+                usbPlugged = NetworkHelper.isUsbPlugged(this),
+                routeLabel = if (cfg == null) "Unpaired" else Prefs.getLastRouteStatus(this),
+                lastSeenText = Prefs.formatRelativeLastSeen(this),
+                encV2Active = HybridClient.lastResponseUsedV2,
+                pcAudioStreaming = PcAudioStreamPlayer.isStreaming(),
+                recentTransfers = Prefs.getHistory(this),
+                permissions = PermissionsHealthState(
+                    accessibilityOk = ClipboardSyncAccessibilityService.isServiceEnabled(this),
+                    overlayOk = canOverlay,
+                    notifListenerOk = PhoneNotifListenerService.isGranted(this),
+                    batteryUnrestrictedOk = batUnrestricted,
+                    galleryOk = PhoneGalleryHelper.hasGalleryPermission(this),
+                    readLogsOk = ContextCompat.checkSelfPermission(this, "android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED,
+                ),
+                settings = CompanionSettingsState(
+                    strictEncryption = strictEnc,
+                    autoClipSync = Prefs.isAutoClipSyncEnabled(this),
+                    autoScreenshotSync = Prefs.isAutoScreenshotSyncEnabled(this),
+                    notifForwarding = Prefs.isNotifForwardEnabled(this),
+                    mutedPackageCount = Prefs.getMutedNotifPackages(this).size,
+                    pcBatteryAlerts = Prefs.isPcBatteryAlertsEnabled(this),
+                    trackpadSensitivity = Prefs.getTrackpadSensitivity(this),
+                    directTouch = Prefs.isDirectTouchMode(this),
+                    streamSharp = Prefs.isStreamSharpMode(this),
+                ),
+            )
+        }
         NensAppWidgetProvider.requestUpdate(this)
     }
 
-    internal fun pushClipboardNow() {
-        val cfg = Prefs.getPairedPc(this) ?: return
-        ClipboardPushActivity.pushCurrentClipboard(this, cfg) { msg ->
-            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    private fun refreshAllDashboardData() {
+        uiState.update { it.copy(isRefreshing = true) }
+        pingNow(silent = true)
+        refreshRemoteStatus()
+        if (activeTabFlow.value == 1) {
+            refreshAppVolumes()
+            refreshAudioOutputs()
         }
     }
 
-    internal fun refreshRemoteStatus() {
-        val cfg = Prefs.getPairedPc(this) ?: return
+    private fun pingNow(silent: Boolean) {
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            uiState.update { it.copy(isRefreshing = false, isOnline = false) }
+            return
+        }
         ioExec.execute {
-            runCatching { HybridClient.fetchPcRemoteStatus(this, cfg) }
-                .onSuccess { st ->
-                    MyNotchReceiverService.syncMediaStatusFromUi(st)
-                    runOnUiThread {
-                        titleSubTv.text = "${st.pcName} · ${st.routeLabel} (${st.latencyMs}ms)"
-                        homeCtrl.updatePcBattery(st)
-                        remoteCtrl.showOnlineState()
-                        remoteCtrl.onRemoteStatusSuccess(st)
-                        refreshUi()
-                        if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
+            runCatching {
+                val (route, ms) = HybridClient.measurePingMs(this, cfg)
+                Prefs.setLastRouteStatus(this, "Connected · $route")
+                route to ms
+            }.onSuccess { (route, ms) ->
+                mainHandler.post {
+                    refreshStateFromPrefs()
+                    uiState.update {
+                        it.copy(
+                            isOnline = true,
+                            isRefreshing = false,
+                            routeLabel = "Connected · $route",
+                            encV2Active = HybridClient.lastResponseUsedV2,
+                        )
+                    }
+                    if (!silent) toast("${cfg.pcName} · $route (${ms}ms) ✓")
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    uiState.update { it.copy(isRefreshing = false) }
+                    if (!silent) toast("Offline: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun refreshRemoteStatus() {
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            uiState.update { it.copy(remoteStatus = null, isOnline = false, isRefreshing = false) }
+            return
+        }
+        ioExec.execute {
+            runCatching {
+                HybridClient.fetchPcRemoteStatus(this, cfg)
+            }.onSuccess { st ->
+                MyNotchReceiverService.syncMediaStatusFromUi(st)
+                mainHandler.post {
+                    wakeAttemptGen.incrementAndGet()
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val cur = uiState.value
+                    val mergedVol = if (volDragging || (nowMs - lastVolCommitMs < 1_000L)) {
+                        cur.remoteStatus?.volumePct ?: st.volumePct
+                    } else {
+                        st.volumePct
+                    }
+                    val mergedBr = if (brightnessDragging || (nowMs - lastBrightnessCommitMs < 2_200L)) {
+                        cur.remoteStatus?.brightnessPct ?: st.brightnessPct
+                    } else {
+                        st.brightnessPct
+                    }
+                    val finalSt = st.copy(volumePct = mergedVol, brightnessPct = mergedBr)
+                    val selId = cur.selectedSessionId.takeIf { id -> finalSt.sessions.any { it.sessionId == id } }
+                        ?: finalSt.sessions.firstOrNull { it.isActive }?.sessionId
+                        ?: finalSt.sessions.firstOrNull()?.sessionId
+                        ?: ""
+                    uiState.update {
+                        it.copy(
+                            isOnline = true,
+                            isRefreshing = false,
+                            wakeInProgress = false,
+                            wakeStatusMsg = null,
+                            remoteStatus = finalSt,
+                            selectedSessionId = selId,
+                            encV2Active = HybridClient.lastResponseUsedV2,
+                            routeLabel = "Connected · ${finalSt.routeLabel}",
+                            lastSeenText = Prefs.formatRelativeLastSeen(this),
+                        )
+                    }
+                    fetchAlbumArtIfNeeded()
+                }
+            }.onFailure { err ->
+                Prefs.setLastRouteStatus(this, "Offline")
+                mainHandler.post {
+                    uiState.update {
+                        it.copy(
+                            isOnline = false,
+                            isRefreshing = false,
+                            routeLabel = "Offline",
+                            lastSeenText = Prefs.formatRelativeLastSeen(this),
+                            wakeStatusMsg = err.message,
+                        )
                     }
                 }
-                .onFailure {
-                    Prefs.setLastRouteStatus(this, "Offline")
-                    runOnUiThread {
-                        remoteCtrl.showOfflineState()
-                        refreshUi()
-                        if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
+            }
+        }
+    }
+
+    private fun fetchAlbumArtIfNeeded() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val st = uiState.value.remoteStatus ?: return
+        val selId = uiState.value.selectedSessionId
+        val activeSession = st.sessions.firstOrNull { it.sessionId == selId }
+            ?: st.sessions.firstOrNull { it.isActive }
+            ?: st.sessions.firstOrNull()
+        val hasMedia = st.hasMedia || activeSession != null
+        if (!hasMedia) {
+            lastArtKey = ""
+            uiState.update { it.copy(albumArt = null) }
+            return
+        }
+        val title = activeSession?.title ?: st.trackTitle
+        val artist = activeSession?.artist ?: st.trackArtist
+        val key = "$title|$artist|$selId"
+        if (key == lastArtKey && uiState.value.albumArt != null) return
+        lastArtKey = key
+        mediaExec.execute {
+            val bmp = HybridClient.fetchAlbumArt(this, cfg, selId)
+            mainHandler.post {
+                if (lastArtKey == key) {
+                    uiState.update { it.copy(albumArt = bmp) }
+                }
+            }
+        }
+    }
+
+    private fun sendRemote(action: String, volPct: Int? = null) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val sid = if (action in setOf("play", "pause", "play_pause", "next", "prev")) {
+            uiState.value.selectedSessionId
+        } else {
+            ""
+        }
+        ioExec.execute {
+            runCatching {
+                HybridClient.sendPcRemoteAction(cfg, action, volPct, sid)
+            }.onSuccess { res ->
+                mainHandler.post {
+                    when (action) {
+                        "lock" -> toast("PC Locked ✓")
+                        "monitor_off" -> toast("Display off ✓")
+                        "sleep" -> toast("Sleep sent ✓")
+                        "restart" -> toast("Restarting PC...")
+                        "shutdown" -> toast("Shutting down PC...")
+                        "mute" -> {
+                            uiState.update { cur ->
+                                cur.copy(
+                                    remoteStatus = cur.remoteStatus?.copy(
+                                        muted = res.muted ?: !cur.remoteStatus.muted,
+                                        volumePct = res.volumePct ?: cur.remoteStatus.volumePct,
+                                    )
+                                )
+                            }
+                        }
+                        "volume" -> {
+                            uiState.update { cur ->
+                                cur.copy(
+                                    remoteStatus = cur.remoteStatus?.copy(
+                                        volumePct = res.volumePct ?: (volPct ?: cur.remoteStatus.volumePct),
+                                        muted = res.muted ?: cur.remoteStatus.muted,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                if (action !in setOf("sleep", "restart", "shutdown")) {
+                    Thread.sleep(90)
+                    refreshRemoteStatus()
+                }
+            }.onFailure { err ->
+                mainHandler.post { toast("Action failed: ${err.message}") }
+            }
+        }
+    }
+
+    private fun sendBrightnessLiveThrottled(pct: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBrightnessLiveMs < 75L) return
+        lastBrightnessLiveMs = now
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.setBrightness(cfg, pct, this) }
+        }
+    }
+
+    private fun sendBrightnessCommit(pct: Int) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching {
+                HybridClient.setBrightness(cfg, pct, this)
+            }.onSuccess { res ->
+                mainHandler.post {
+                    uiState.update { cur ->
+                        cur.copy(
+                            remoteStatus = cur.remoteStatus?.copy(
+                                brightnessPct = res.brightnessPct ?: pct
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                mainHandler.post { toast("Brightness failed: ${err.message}") }
+            }
+        }
+    }
+
+    private fun togglePcAudioStream() {
+        if (PcAudioStreamPlayer.isStreaming()) {
+            PcAudioStreamPlayer.stop()
+            uiState.update { it.copy(pcAudioStreaming = false) }
+            return
+        }
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            toast("Pair your PC first")
+            return
+        }
+        PcAudioStreamPlayer.start(cfg) { streaming, msg ->
+            mainHandler.post {
+                uiState.update { it.copy(pcAudioStreaming = streaming) }
+                if (!msg.isNullOrBlank()) toast(msg)
+            }
+        }
+    }
+
+    private fun refreshAudioOutputs() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.fetchAudioOutputs(this, cfg) }
+                .onSuccess { list ->
+                    mainHandler.post { uiState.update { it.copy(audioOutputs = list) } }
+                }
+        }
+    }
+
+    private fun selectAudioOutput(id: String) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val prev = uiState.value.audioOutputs
+        uiState.update { cur ->
+            cur.copy(audioOutputs = cur.audioOutputs.map { it.copy(isDefault = it.id == id) })
+        }
+        ioExec.execute {
+            runCatching { HybridClient.setAudioOutput(cfg, id) }
+                .onSuccess {
+                    mainHandler.post { toast("Audio output switched ✓") }
+                    refreshAudioOutputs()
+                }
+                .onFailure { err ->
+                    mainHandler.post {
+                        uiState.update { it.copy(audioOutputs = prev) }
+                        toast("Output switch failed: ${err.message}")
                     }
                 }
         }
     }
 
-    internal fun captureAndPreviewPcScreenshot() {
+    private fun refreshAppVolumes() {
         val cfg = Prefs.getPairedPc(this) ?: return
-        Toast.makeText(this, "Capturing ${cfg.pcName} screen...", Toast.LENGTH_SHORT).show()
+        val now = SystemClock.elapsedRealtime()
+        if (appDragging || (now - lastAppMixCommitMs < 1_000L)) return
         ioExec.execute {
-            runCatching { HybridClient.fetchPcScreenshot(this, cfg, 0) }
-                .onSuccess { (jpgBytes, route) ->
-                    val bmp = BitmapFactory.decodeByteArray(jpgBytes, 0, jpgBytes.size)
-                    if (bmp == null) {
-                        runOnUiThread { Toast.makeText(this, "Invalid screenshot image", Toast.LENGTH_SHORT).show() }
-                        return@onSuccess
+            runCatching { HybridClient.fetchAppVolumes(this, cfg) }
+                .onSuccess { apps ->
+                    mainHandler.post {
+                        if (!appDragging) {
+                            uiState.update { it.copy(appVolumes = apps) }
+                        }
                     }
-                    runOnUiThread {
-                        showScreenshotPreviewDialog(bmp, jpgBytes, cfg.pcName, route)
+                }
+        }
+    }
+
+    private fun commitAppVolume(pid: Int, pct: Int) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        lastAppMixCommitMs = SystemClock.elapsedRealtime()
+        uiState.update { cur ->
+            cur.copy(
+                appVolumes = cur.appVolumes.map {
+                    if (it.pid == pid) it.copy(volumePct = pct, muted = false) else it
+                }
+            )
+        }
+        ioExec.execute {
+            runCatching { HybridClient.setAppVolume(cfg, pid, pct, false) }
+        }
+    }
+
+    private fun toggleAppMute(pid: Int, targetMute: Boolean) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        lastAppMixCommitMs = SystemClock.elapsedRealtime()
+        uiState.update { cur ->
+            cur.copy(
+                appVolumes = cur.appVolumes.map {
+                    if (it.pid == pid) it.copy(muted = targetMute) else it
+                }
+            )
+        }
+        ioExec.execute {
+            runCatching { HybridClient.setAppVolume(cfg, pid, null, targetMute) }
+        }
+    }
+
+    private fun triggerWakeOnLan() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        if (cfg.pcMac.isBlank()) {
+            toast("No PC MAC stored — scan QR once from Nens Settings")
+            return
+        }
+        val myGen = wakeAttemptGen.incrementAndGet()
+        uiState.update { it.copy(wakeInProgress = true, wakeStatusMsg = "Sending Wake-on-LAN magic packet...") }
+        ioExec.execute {
+            WakeOnLanHelper.sendMagicPacket(cfg.pcMac)
+                .onSuccess {
+                    mainHandler.post {
+                        if (wakeAttemptGen.get() == myGen) {
+                            uiState.update { it.copy(wakeStatusMsg = "Magic packet sent — waiting for ${cfg.pcName}...") }
+                            pollWakeAttempt(cfg, myGen, 1)
+                        }
                     }
                 }
                 .onFailure { err ->
-                    runOnUiThread { Toast.makeText(this, "Screenshot failed: ${err.message}", Toast.LENGTH_LONG).show() }
+                    mainHandler.post {
+                        uiState.update {
+                            it.copy(wakeInProgress = false, wakeStatusMsg = "WoL failed: ${err.message}")
+                        }
+                    }
                 }
         }
     }
 
-    private fun showScreenshotPreviewDialog(bmp: Bitmap, jpgBytes: ByteArray, pcName: String, route: String) {
-        val d = resources.displayMetrics.density
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            val p = (14 * d).toInt()
-            setPadding(p, p, p, p)
-        }
-        val imgView = ImageView(this).apply {
-            setImageBitmap(bmp)
-            adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        val sub = TextView(this).apply {
-            text = "$pcName · ${bmp.width}x${bmp.height} · via $route"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, (8 * d).toInt(), 0, 0)
-        }
-        wrap.addView(imgView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            (260 * d).toInt(),
-        ))
-        wrap.addView(sub)
-
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("PC Screenshot")
-            .setView(wrap)
-            .setPositiveButton("Save to Gallery") { _, _ ->
-                saveScreenshotToGallery(jpgBytes, pcName)
+    private fun pollWakeAttempt(cfg: PairedPcConfig, gen: Long, attempt: Int) {
+        if (wakeAttemptGen.get() != gen) return
+        if (attempt > 15) {
+            uiState.update {
+                it.copy(
+                    wakeInProgress = false,
+                    wakeStatusMsg = "No response after 30s — check Ethernet/BIOS WoL or retry.",
+                )
             }
-            .setNeutralButton("Share") { _, _ ->
-                shareScreenshot(jpgBytes)
+            return
+        }
+        mainHandler.postDelayed({
+            if (wakeAttemptGen.get() != gen) return@postDelayed
+            ioExec.execute {
+                val ok = runCatching { HybridClient.sendHello(this, cfg, isPair = false) }.isSuccess
+                mainHandler.post {
+                    if (wakeAttemptGen.get() != gen) return@post
+                    if (ok) {
+                        uiState.update { it.copy(isOnline = true, wakeInProgress = false, wakeStatusMsg = null) }
+                        refreshRemoteStatus()
+                        refreshStateFromPrefs()
+                    } else {
+                        uiState.update { it.copy(wakeStatusMsg = "Waking ${cfg.pcName}... ($attempt/15)") }
+                        pollWakeAttempt(cfg, gen, attempt + 1)
+                    }
+                }
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }, 2_000L)
     }
 
-    private fun saveScreenshotToGallery(jpgBytes: ByteArray, pcName: String) {
+    private fun pushClipboardNow() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ClipboardPushActivity.pushCurrentClipboard(this, cfg) { msg ->
+            mainHandler.post { toast(msg) }
+        }
+    }
+
+    private fun captureAndPreviewPcScreenshot() {
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            toast("Pair your PC first")
+            return
+        }
+        ioExec.execute {
+            runCatching {
+                val (bytes, route) = HybridClient.fetchPcScreenshot(this, cfg, 0)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: error("Invalid JPEG screenshot")
+                Triple(bmp, cfg.pcName, route)
+            }.onSuccess { preview ->
+                mainHandler.post {
+                    uiState.update { it.copy(screenshotPreview = preview) }
+                }
+            }.onFailure { err ->
+                mainHandler.post { toast("Screenshot failed: ${err.message}") }
+            }
+        }
+    }
+
+    private fun saveScreenshotToGallery(bmp: Bitmap, pcName: String) {
         ioExec.execute {
             runCatching {
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val fname = "Nens_${pcName}_$stamp.jpg"
+                val name = "Nens_${pcName}_$stamp.jpg"
                 val cv = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fname)
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Nens")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Nens")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                 }
                 val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
                     ?: error("MediaStore insert failed")
-                contentResolver.openOutputStream(uri)?.use { it.write(jpgBytes) }
+                contentResolver.openOutputStream(uri)?.use { os ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, os)
+                } ?: error("Output stream unavailable")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    cv.clear()
-                    cv.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    contentResolver.update(uri, cv, null, null)
+                    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                    contentResolver.update(uri, done, null, null)
                 }
             }.onSuccess {
-                runOnUiThread { Toast.makeText(this, "Saved screenshot to Pictures/Nens ✓", Toast.LENGTH_SHORT).show() }
+                mainHandler.post {
+                    toast("Saved screenshot to Pictures/Nens ✓")
+                    uiState.update { it.copy(screenshotPreview = null) }
+                }
             }.onFailure { err ->
-                runOnUiThread { Toast.makeText(this, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show() }
+                mainHandler.post { toast("Save failed: ${err.message}") }
             }
         }
     }
 
-    private fun shareScreenshot(jpgBytes: ByteArray) {
-        runCatching {
-            val dir = File(cacheDir, "screenshots").apply { mkdirs() }
-            val out = File(dir, "nens_pc_screenshot.jpg")
-            out.writeBytes(jpgBytes)
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", out)
-            val si = Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(si, "Share PC Screenshot"))
-        }.onFailure {
-            Toast.makeText(this, "Share failed: ${it.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    internal fun sendRemote(action: String, volumePct: Int? = null) {
-        val cfg = Prefs.getPairedPc(this) ?: return
-        val targetSid = if (action in setOf("play", "pause", "play_pause", "next", "prev")) remoteCtrl.selectedMediaSessionId else ""
+    private fun shareScreenshotBitmap(bmp: Bitmap) {
         ioExec.execute {
-            runCatching { HybridClient.sendPcRemoteAction(cfg, action, volumePct, sessionId = targetSid) }
-                .onSuccess { res ->
-                    runOnUiThread {
-                        if (res.volumePct != null && res.muted != null) {
-                            remoteCtrl.lastVolCommitMs = SystemClock.elapsedRealtime()
-                            remoteCtrl.applyVolumeUi(res.volumePct, res.muted, fromCommit = true)
-                        }
-                    }
-                    when (action) {
-                        "lock" -> runOnUiThread { Toast.makeText(this, "PC Locked ✓", Toast.LENGTH_SHORT).show() }
-                        "sleep" -> runOnUiThread { Toast.makeText(this, "Sleep sent ✓", Toast.LENGTH_SHORT).show() }
-                        "monitor_off" -> runOnUiThread { Toast.makeText(this, "Display off ✓", Toast.LENGTH_SHORT).show() }
-                        "restart" -> runOnUiThread { Toast.makeText(this, "Restarting PC...", Toast.LENGTH_SHORT).show() }
-                        "shutdown" -> runOnUiThread { Toast.makeText(this, "Shutting down PC...", Toast.LENGTH_SHORT).show() }
-                        "volume", "mute" -> {}
-                        else -> {
-                            Thread.sleep(90L)
-                            refreshRemoteStatus()
-                        }
-                    }
+            runCatching {
+                val dir = File(cacheDir, "screenshots").apply { mkdirs() }
+                val f = File(dir, "nens_pc_screenshot.jpg")
+                FileOutputStream(f).use { fos -> bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos) }
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                .onFailure { t ->
-                    runOnUiThread { Toast.makeText(this, "Remote failed: ${t.message}", Toast.LENGTH_SHORT).show() }
+            }.onSuccess { sendIntent ->
+                mainHandler.post {
+                    uiState.update { it.copy(screenshotPreview = null) }
+                    startActivity(Intent.createChooser(sendIntent, "Share PC Screenshot"))
                 }
+            }.onFailure { err ->
+                mainHandler.post { toast("Share failed: ${err.message}") }
+            }
         }
+    }
+
+    private fun openTransferRecord(rec: TransferRecord) {
+        val raw = rec.uriString ?: return
+        runCatching {
+            val uri = Uri.parse(raw)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, rec.mimeType ?: "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(intent, "Open ${rec.fileName}"))
+        }.onFailure {
+            toast("Unable to open ${rec.fileName}")
+        }
+    }
+
+    private suspend fun loadTransferThumbSuspend(rec: TransferRecord): Bitmap? {
+        val raw = rec.uriString ?: return null
+        transferThumbCache.get(raw)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(raw)
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    contentResolver.loadThumbnail(uri, Size(128, 128), null)
+                } else {
+                    contentResolver.openInputStream(uri)?.use { inp ->
+                        BitmapFactory.decodeStream(inp, null, BitmapFactory.Options().apply { inSampleSize = 4 })
+                    }
+                }
+                if (bmp != null) transferThumbCache.put(raw, bmp)
+                bmp
+            }.getOrNull()
+        }
+    }
+
+    private fun ensureTrackpadSocket(): HybridClient.TrackpadSocketClient? {
+        val cfg = Prefs.getPairedPc(this) ?: return null
+        val existing = tpSocket
+        if (existing != null) return existing
+        return HybridClient.TrackpadSocketClient(cfg).also { tpSocket = it }
+    }
+
+    private fun loadMonitors() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.fetchMonitors(cfg) }
+                .onSuccess { list -> mainHandler.post { uiState.update { it.copy(monitors = list) } } }
+        }
+    }
+
+    private fun unpairAndClearToken() {
+        runCatching {
+            tpExec.execute {
+                runCatching { tpSocket?.close() }
+                tpSocket = null
+            }
+        }
+        PcAudioStreamPlayer.stop()
+        Prefs.clearPairedPc(this)
+        MyNotchReceiverService.stopForUnpair(this)
+        lastArtKey = ""
+        uiState.update {
+            it.copy(
+                pairedPc = null,
+                isOnline = false,
+                remoteStatus = null,
+                albumArt = null,
+                pcAudioStreaming = false,
+                appVolumes = emptyList(),
+                audioOutputs = emptyList(),
+                monitors = emptyList(),
+                selectedSessionId = "",
+                routeLabel = "Unpaired",
+            )
+        }
+        refreshStateFromPrefs()
+        toast("Unpaired & token cleared ✓")
+    }
+
+    private fun runTestLabTool(id: Int) {
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            uiState.update { it.copy(testLabResult = "Pair with a Nens PC first.") }
+            return
+        }
+        uiState.update { it.copy(testLabRunning = true, testLabResult = "Running tool #$id...") }
+        ioExec.execute {
+            val outMsg = runCatching {
+                when (id) {
+                    1 -> {
+                        val (route, ms) = HybridClient.measurePingMs(this, cfg)
+                        val v2Tag = if (HybridClient.lastResponseUsedV2) "AES-256-GCM v2" else "AES-256-GCM v1"
+                        "$v2Tag Ping OK: ${cfg.pcName} via $route in ${ms}ms ✓"
+                    }
+                    2 -> {
+                        val route = HybridClient.sendClipboardTextToPc(this, cfg, "Nens Test Lab Clipboard ✓")
+                        "Pushed encrypted clipboard via $route ✓"
+                    }
+                    3 -> {
+                        val st0 = HybridClient.fetchPcRemoteStatus(this, cfg)
+                        val apps = HybridClient.fetchAppVolumes(this, cfg)
+                        val targetVol = if (st0.volumePct <= 90) st0.volumePct + 5 else st0.volumePct - 5
+                        HybridClient.sendPcRemoteAction(cfg, "volume", targetVol)
+                        Thread.sleep(160)
+                        HybridClient.sendPcRemoteAction(cfg, "volume", st0.volumePct)
+                        "Vol Roundtrip (${st0.volumePct}% -> $targetVol% -> ${st0.volumePct}%): OK · ${apps.size} App Mixer session(s)"
+                    }
+                    4 -> {
+                        val foc = HybridClient.fetchFocusStatus(this, cfg)
+                        val clips = HybridClient.fetchPcClipboardHistory(this, cfg)
+                        "Focus Sync OK (${foc.channels.size} sounds, ${foc.remainingSecs}s) · ${clips.size} clipboard item(s)"
+                    }
+                    5 -> {
+                        val h = HybridClient.checkScreenHealth(cfg)
+                        val mons = HybridClient.fetchMonitors(cfg)
+                        "Screen Health: ok=${h.ok} · backend=${h.backend} · ${mons.size} monitor(s), ${h.activeStreams} stream(s)"
+                    }
+                    else -> {
+                        HybridClient.sendPhoneNotificationToPc(
+                            cfg = cfg,
+                            appName = "Nens Companion",
+                            title = "Test Lab Notification",
+                            bodyText = "Encrypted link from ${NetworkHelper.deviceName(this)}",
+                            isCall = false,
+                        )
+                        "Test notification sent to ${cfg.pcName} Notch ✓"
+                    }
+                }
+            }.getOrElse { err -> "Tool #$id failed: ${err.message}" }
+
+            mainHandler.post {
+                uiState.update { it.copy(testLabRunning = false, testLabResult = outMsg) }
+                refreshRemoteStatus()
+            }
+        }
+    }
+
+    private fun openSettingsIntent(action: String) {
+        runCatching { startActivity(Intent(action)) }
+            .onFailure { toast("Unable to open Android settings") }
+    }
+
+    private fun openOverlayPermissionSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+        } else {
+            return
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+        }
+    }
+
+    private fun requestBatteryExemption() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+            if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
+                toast("Battery optimization already unrestricted ✓")
+                return
+            }
+            val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            runCatching { startActivity(i) }.onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+            }
+        }
+    }
+
+    private fun copyReadLogsCommand() {
+        val cmd = "adb shell pm grant $packageName android.permission.READ_LOGS"
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Nens ADB Command", cmd))
+        toast("Copied ADB command ✓")
+    }
+
+    private fun showMutedAppsDialog() {
+        val pm = packageManager
+        val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != packageName }
+            .map { pm.getApplicationLabel(it).toString() to it.packageName }
+            .sortedBy { it.first.lowercase() }
+        if (installed.isEmpty()) {
+            toast("No user apps found")
+            return
+        }
+        val muted = Prefs.getMutedNotifPackages(this).toMutableSet()
+        val labels = installed.map { it.first }.toTypedArray()
+        val checked = BooleanArray(installed.size) { idx -> muted.contains(installed[idx].second) }
+        AlertDialog.Builder(this)
+            .setTitle("Mute Notification Forwarding For:")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = installed[which].second
+                if (isChecked) muted.add(pkg) else muted.remove(pkg)
+            }
+            .setPositiveButton("Save") { _, _ ->
+                Prefs.setMutedNotifPackages(this, muted)
+                refreshStateFromPrefs()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun registerMainNetworkWatcher() {
+        unregisterMainNetworkWatcher()
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scheduleMainReconnect()
+            }
+
+            override fun onLost(network: Network) {
+                scheduleMainReconnect()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                scheduleMainReconnect()
+            }
+        }
+        mainNetCallback = cb
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    private fun unregisterMainNetworkWatcher() {
+        val cb = mainNetCallback ?: return
+        mainNetCallback = null
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    private fun scheduleMainReconnect() {
+        val gen = mainNetGen.incrementAndGet()
+        val delays = longArrayOf(450L, 2_000L, 5_000L)
+        fun attempt(idx: Int) {
+            if (idx >= delays.size || mainNetGen.get() != gen) return
+            mainHandler.postDelayed({
+                if (mainNetGen.get() != gen) return@postDelayed
+                val cfg = Prefs.getPairedPc(this) ?: return@postDelayed
+                ioExec.execute {
+                    val ok = runCatching {
+                        HybridClient.sendHello(this, cfg, isPair = false)
+                        HybridClient.fetchPcRemoteStatus(this, cfg)
+                    }.isSuccess
+                    mainHandler.post {
+                        if (mainNetGen.get() != gen) return@post
+                        if (ok) {
+                            refreshStateFromPrefs()
+                            refreshRemoteStatus()
+                        } else {
+                            attempt(idx + 1)
+                        }
+                    }
+                }
+            }, delays[idx])
+        }
+        attempt(0)
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 }
