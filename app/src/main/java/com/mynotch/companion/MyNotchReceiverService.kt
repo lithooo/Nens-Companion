@@ -221,6 +221,7 @@ class MyNotchReceiverService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        HybridClient.warmContext(this)
         ensureChannels(this)
         val notif = buildServiceNotification("Listening for PC transfers (Wi-Fi + Tailscale)")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -691,12 +692,22 @@ class MyNotchReceiverService : Service() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                HybridClient.clearRouteCache()
+                NensLog.i("Net", "Network available (tsVpn=${NetworkHelper.isTailscaleVpnActive(this@MyNotchReceiverService)})")
                 TransferQueueManager.onNetworkChanged(this@MyNotchReceiverService)
                 scheduleIpSync()
             }
-            override fun onLost(network: Network) = scheduleIpSync()
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = scheduleIpSync()
+            override fun onLost(network: Network) {
+                HybridClient.clearRouteCache()
+                NensLog.w("Net", "Network lost")
+                scheduleIpSync()
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                HybridClient.clearRouteCache()
+                scheduleIpSync()
+            }
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                HybridClient.clearRouteCache()
                 TransferQueueManager.onNetworkChanged(this@MyNotchReceiverService)
                 scheduleIpSync()
             }
@@ -862,6 +873,7 @@ class MyNotchReceiverService : Service() {
                 val err = CryptoHelper.validateAndRecordV2Replay(nonceB64, tsSecs)
                 if (err != null) {
                     val code = if (err == "nonce_replayed") 409 else 403
+                    NensLog.w("Server", "Rejected $method $pathOnly: $err ($code)")
                     writeJson(os, code, """{"ok":false,"error":"$err"}""")
                     return
                 }
@@ -921,6 +933,7 @@ class MyNotchReceiverService : Service() {
                     pcMac = o?.optString("pc_mac", ""),
                 )
                 Prefs.setLastRouteStatus(this, "Connected · Updated ($routeLabel)")
+                NensLog.i("Server", "Received /pc-network-update via $routeLabel")
                 sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
                 writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
@@ -984,6 +997,22 @@ class MyNotchReceiverService : Service() {
                     writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 } else {
                     writeJson(os, 400, """{"ok":false,"error":"notification reply action expired"}""", respEncCtx)
+                }
+                return
+            }
+
+            if (method == "POST" && pathOnly == "/dismiss-notification") {
+                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqEnc, reqAad, encKey)
+                if (body == null) {
+                    writeJson(os, 400, """{"ok":false,"error":"invalid dismiss body"}""", respEncCtx)
+                    return
+                }
+                val sbnKey = runCatching { JSONObject(body.toString(Charsets.UTF_8)).optString("sbn_key", "") }.getOrDefault("")
+                val ok = PhoneNotifListenerService.dismissNotificationByKey(sbnKey)
+                if (ok) {
+                    writeJson(os, 200, """{"ok":true}""", respEncCtx)
+                } else {
+                    writeJson(os, 400, """{"ok":false,"error":"notification unavailable"}""", respEncCtx)
                 }
                 return
             }
@@ -1215,6 +1244,7 @@ class MyNotchReceiverService : Service() {
                         .toString()
                     writeJson(os, 200, okJson, respEncCtx)
                 } catch (t: Throwable) {
+                    NensLog.e("ServerUpload", "Inbound /upload failed for $rawName", t)
                     writeJson(os, 500, JSONObject().put("ok", false).put("error", t.message ?: "error").toString(), respEncCtx)
                 } finally {
                     runCatching { if (wl?.isHeld == true) wl.release() }

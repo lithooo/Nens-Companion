@@ -36,7 +36,7 @@ data class NensUiState(
     val pairedPc: PairedPcConfig? = null,
     val pairedPcs: List<PairedPcConfig> = emptyList(),
     val localIps: LocalIps = LocalIps("", ""),
-    val appVersion: String = "4.1.0",
+    val appVersion: String = "4.2.0",
     val updateChecking: Boolean = false,
     val availableUpdateTag: String? = null,
     val availableUpdateUrl: String? = null,

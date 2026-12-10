@@ -52,6 +52,7 @@ object TransferQueueManager {
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val socketRefs = ConcurrentHashMap<String, AtomicReference<Socket?>>()
     private val continuityTargets = ConcurrentHashMap<String, String>()
+    private val chunkStates = ConcurrentHashMap<String, ChunkResumeState>()
     private val workerActive = AtomicBoolean(false)
 
     @Volatile
@@ -74,9 +75,13 @@ object TransferQueueManager {
             val id = UUID.randomUUID().toString()
             cancelFlags[id] = AtomicBoolean(false)
             socketRefs[id] = AtomicReference(null)
+            if (size > HybridClient.CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+                chunkStates[id] = ChunkResumeState(uploadId = id.replace("-", "").take(32))
+            }
             if (!continuityTarget.isNullOrBlank()) {
                 continuityTargets[id] = continuityTarget
             }
+            NensLog.i("Queue", "Enqueued $name ($size B) id=${id.take(8)}")
             QueuedTransferItem(
                 id = id,
                 uriString = uri.toString(),
@@ -96,6 +101,8 @@ object TransferQueueManager {
     fun cancel(id: String) {
         cancelFlags[id]?.set(true)
         runCatching { socketRefs[id]?.getAndSet(null)?.close() }
+        chunkStates.remove(id)
+        NensLog.i("Queue", "Cancelled transfer id=${id.take(8)}")
         updateItem(id) { item ->
             if (item.status == QueuedTransferStatus.COMPLETED) item
             else item.copy(status = QueuedTransferStatus.CANCELLED, errorMsg = "Cancelled")
@@ -105,12 +112,14 @@ object TransferQueueManager {
     fun retry(ctx: Context, id: String) {
         appCtx = ctx.applicationContext
         cancelFlags.getOrPut(id) { AtomicBoolean(false) }.set(false)
+        val confirmed = chunkStates[id]?.totalConfirmedBytes() ?: 0L
+        NensLog.i("Queue", "Manual retry id=${id.take(8)} resumingFrom=$confirmed B")
         updateItem(id) { item ->
             item.copy(
                 status = QueuedTransferStatus.QUEUED,
                 attempts = 0,
-                bytesSent = 0L,
-                routeLabel = "Queued",
+                bytesSent = confirmed,
+                routeLabel = if (confirmed > 0L) "Resuming..." else "Queued",
                 errorMsg = null,
             )
         }
@@ -137,6 +146,7 @@ object TransferQueueManager {
             cancelFlags.remove(id)
             socketRefs.remove(id)
             continuityTargets.remove(id)
+            chunkStates.remove(id)
         }
     }
 
@@ -158,6 +168,7 @@ object TransferQueueManager {
             }
         }
         if (wokeAny) {
+            NensLog.i("Queue", "Network changed — waking waiting transfers")
             kickWorker()
         }
     }
@@ -196,11 +207,14 @@ object TransferQueueManager {
         }
 
         val attemptNum = snap.attempts + 1
+        val resumeState = chunkStates[id]
+        val initialSent = resumeState?.totalConfirmedBytes() ?: 0L
         updateItem(id) {
             it.copy(
                 status = QueuedTransferStatus.UPLOADING,
                 attempts = attemptNum,
-                routeLabel = "Connecting...",
+                bytesSent = initialSent,
+                routeLabel = if (initialSent > 0L) "Resuming..." else "Connecting...",
                 errorMsg = null,
             )
         }
@@ -216,7 +230,7 @@ object TransferQueueManager {
                     updateItem(id) { cur ->
                         if (cur.status == QueuedTransferStatus.CANCELLED) cur
                         else cur.copy(
-                            bytesSent = sent,
+                            bytesSent = maxOf(sent, resumeState?.totalConfirmedBytes() ?: 0L),
                             totalBytes = maxOf(cur.totalBytes, total),
                             routeLabel = route,
                         )
@@ -224,7 +238,9 @@ object TransferQueueManager {
                 },
                 cancelFlag = cancelFlag,
                 activeSocketRef = sockRef,
+                resumeState = resumeState,
             )
+            chunkStates.remove(id)
             updateItem(id) { cur ->
                 cur.copy(
                     bytesSent = rec.bytes,
@@ -236,12 +252,16 @@ object TransferQueueManager {
             }
             ctx.sendBroadcast(Intent(MyNotchReceiverService.ACTION_BROADCAST_STATE).setPackage(ctx.packageName))
         } catch (_: CancellationException) {
+            chunkStates.remove(id)
             updateItem(id) { it.copy(status = QueuedTransferStatus.CANCELLED, errorMsg = "Cancelled") }
         } catch (t: Throwable) {
             if (cancelFlag.get()) {
+                chunkStates.remove(id)
                 updateItem(id) { it.copy(status = QueuedTransferStatus.CANCELLED, errorMsg = "Cancelled") }
                 return
             }
+            val confirmedSoFar = resumeState?.totalConfirmedBytes() ?: 0L
+            NensLog.w("Queue", "Transfer ${snap.fileName} attempt $attemptNum/$MAX_ATTEMPTS failed (confirmed=$confirmedSoFar B)", t)
             if (attemptNum < MAX_ATTEMPTS) {
                 val delayMs = when (attemptNum) {
                     1 -> 2_000L
@@ -251,6 +271,7 @@ object TransferQueueManager {
                 updateItem(id) {
                     it.copy(
                         status = QueuedTransferStatus.WAITING_RETRY,
+                        bytesSent = confirmedSoFar,
                         routeLabel = "Retry ${attemptNum + 1}/$MAX_ATTEMPTS in ${delayMs / 1000L}s",
                         errorMsg = t.message ?: "Network interrupted",
                     )

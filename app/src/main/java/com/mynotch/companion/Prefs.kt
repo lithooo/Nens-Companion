@@ -50,6 +50,9 @@ object Prefs {
     private const val KEY_LAST_SEEN_PC_MS = "last_seen_pc_epoch_ms"
     private const val KEY_STRICT_ENCRYPTION = "strict_encryption_enabled"
     private const val KEY_APP_LANGUAGE = "app_language"
+    private const val KEY_LAST_GOOD_ROUTE = "last_good_route_key"
+    private const val KEY_LAST_GOOD_ROUTE_TS = "last_good_route_ts_ms"
+    private const val KEY_LAST_ROUTE_DIAG = "last_route_diagnostic"
 
     private fun serializePc(cfg: PairedPcConfig): JSONObject {
         val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
@@ -185,6 +188,34 @@ object Prefs {
     fun getLastRouteStatus(ctx: Context): String {
         return ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LAST_ROUTE, "Checking...") ?: "Checking..."
+    }
+
+    fun setLastGoodRoute(ctx: Context, routeLabel: String) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_GOOD_ROUTE, routeLabel)
+            .putLong(KEY_LAST_GOOD_ROUTE_TS, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getLastGoodRoute(ctx: Context, maxAgeMs: Long = 300_000L): String? {
+        val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val route = sp.getString(KEY_LAST_GOOD_ROUTE, null)?.takeIf { it.isNotBlank() } ?: return null
+        val ts = sp.getLong(KEY_LAST_GOOD_ROUTE_TS, 0L)
+        if (ts <= 0L || (System.currentTimeMillis() - ts) > maxAgeMs) return null
+        return route
+    }
+
+    fun setLastRouteDiagnostic(ctx: Context, diag: String) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_ROUTE_DIAG, diag)
+            .apply()
+    }
+
+    fun getLastRouteDiagnostic(ctx: Context): String {
+        return ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_ROUTE_DIAG, "") ?: ""
     }
 
     fun appendHistory(ctx: Context, rec: TransferRecord) {

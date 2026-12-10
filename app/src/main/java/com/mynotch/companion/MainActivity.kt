@@ -155,6 +155,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         MyNotchReceiverService.ensureChannels(this)
+        HybridClient.warmContext(this)
         HybridClient.strictEncryptionEnabled = Prefs.isStrictEncryptionEnabled(this)
         if (Prefs.getPairedPc(this) != null) {
             MyNotchReceiverService.start(this)
@@ -370,6 +371,7 @@ class MainActivity : AppCompatActivity() {
                                         LocaleListCompat.forLanguageTags(lang)
                                     )
                                 },
+                                onExportLogs = ::exportAndShareAppLogs,
                             )
                         }
                     }
@@ -631,7 +633,13 @@ class MainActivity : AppCompatActivity() {
                     fetchAlbumArtIfNeeded()
                 }
             }.onFailure { err ->
-                Prefs.setLastRouteStatus(this, "Offline")
+                NensLog.w("Status", "Remote status poll failed", err)
+                val offlineLabel = if (NetworkHelper.isCaptivePortalOrUnvalidatedWifi(this)) {
+                    "Wi-Fi login required"
+                } else {
+                    "Offline"
+                }
+                Prefs.setLastRouteStatus(this, offlineLabel)
                 NensNowPlayingWidget.updateCacheAndRefresh(
                     ctx = this,
                     title = "",
@@ -648,7 +656,7 @@ class MainActivity : AppCompatActivity() {
                         it.copy(
                             isOnline = false,
                             isRefreshing = false,
-                            routeLabel = "Offline",
+                            routeLabel = offlineLabel,
                             lastSeenText = Prefs.formatRelativeLastSeen(this),
                             wakeStatusMsg = err.message,
                         )
@@ -1288,6 +1296,32 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Nens ADB Command", cmd))
         toast("Copied ADB command ✓")
+    }
+
+    private fun exportAndShareAppLogs() {
+        ioExec.execute {
+            runCatching {
+                val (file, uri) = NensLog.exportLogFile(this)
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                    clipData = ClipData.newRawUri(file.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }.onSuccess { sendIntent ->
+                mainHandler.post {
+                    startActivity(
+                        Intent.createChooser(sendIntent, getString(R.string.settings_export_logs))
+                    )
+                }
+            }.onFailure { err ->
+                NensLog.e("DiagExport", "Failed exporting app logs", err)
+                mainHandler.post {
+                    toast(getString(R.string.settings_export_logs_fail, err.message ?: "error"))
+                }
+            }
+        }
     }
 
     private fun showMutedAppsDialog() {

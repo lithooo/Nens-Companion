@@ -58,6 +58,10 @@
     <string name="settings_updates_install_fmt">Install %1$s</string>
     <string name="settings_test_lab_title">AES-GCM Test Lab (6 Tools)</string>
     <string name="settings_test_lab_sub">Live encrypted diagnostics against PC</string>
+    <string name="settings_diag_logs_title">Diagnostic Logs</string>
+    <string name="settings_diag_logs_sub">Export redacted route, ping, crypto &amp; transfer diagnostics (.log)</string>
+    <string name="settings_export_logs">Export / Share App Logs</string>
+    <string name="settings_export_logs_fail">Failed to export logs: %1$s</string>
 
     <!-- Home Screen -->
     <string name="home_title">Nens</string>

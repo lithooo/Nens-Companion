@@ -97,6 +97,31 @@ object NetworkHelper {
         return b0 == 100 && b1 in 64..127
     }
 
+    fun isTailscaleIpString(ip: String): Boolean {
+        val parts = ip.trim().split('.')
+        if (parts.size != 4) return false
+        val b0 = parts[0].toIntOrNull() ?: return false
+        val b1 = parts[1].toIntOrNull() ?: return false
+        val b2 = parts[2].toIntOrNull() ?: return false
+        val b3 = parts[3].toIntOrNull() ?: return false
+        return b0 == 100 && b1 in 64..127 && b2 in 0..255 && b3 in 0..255
+    }
+
+    fun isTailscaleVpnActive(ctx: Context? = null): Boolean {
+        if (detectLocalIps().tailscaleIp.isNotBlank()) return true
+        val cm = ctx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return runCatching {
+            val net = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@runCatching false
+            val lp = cm.getLinkProperties(net) ?: return@runCatching false
+            lp.linkAddresses.any { la ->
+                val addr = la.address
+                addr is Inet4Address && isTailscaleIpv4(addr)
+            }
+        }.getOrDefault(false)
+    }
+
     fun detectLocalIps(): LocalIps {
         var bestLan = ""
         var bestLanScore = Int.MIN_VALUE
@@ -142,6 +167,15 @@ object NetworkHelper {
         val hasLocal = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         return !hasLocal && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
+
+    fun isCaptivePortalOrUnvalidatedWifi(ctx: Context?): Boolean {
+        val cm = ctx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     fun lanBroadcastAddresses(): List<InetAddress> {

@@ -10,14 +10,23 @@ import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
+import java.io.SequenceInputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -159,7 +168,111 @@ data class RemoteFocusStatus(
     val mixes: List<FocusMixPreset>,
 )
 
+data class ChunkResumeState(
+    val uploadId: String,
+    val completedChunks: MutableSet<Int> = Collections.synchronizedSet(HashSet()),
+    val confirmedChunkBytes: ConcurrentHashMap<Int, Long> = ConcurrentHashMap(),
+    @Volatile var fullSha256: String? = null,
+) {
+    fun totalConfirmedBytes(): Long {
+        var sum = 0L
+        for (v in confirmedChunkBytes.values) sum += v
+        return sum
+    }
+}
+
+private class ChunkedUploadUnsupportedException(val firstChunkCopy: ByteArray?) :
+    IOException("Server does not support /upload/chunk")
+
+/**
+ * Unwraps HTTP/1.1 `Transfer-Encoding: chunked` framing on the fly without buffering whole payloads,
+ * so proxies like Cloudflare Tunnel never leak ASCII hex chunk lengths into binary or `aes256gcm-chunked` streams.
+ */
+class HttpChunkedInputStream(
+    private val inp: InputStream,
+) : InputStream() {
+    private var chunkRem: Long = 0L
+    private var eof: Boolean = false
+    private var needCrlfAfterChunk: Boolean = false
+
+    private fun readAsciiLine(): String? {
+        val sb = StringBuilder(32)
+        while (sb.length < 4096) {
+            val b = inp.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) break
+            if (b != '\r'.code) sb.append(b.toChar())
+        }
+        return sb.toString()
+    }
+
+    private fun advanceChunk(): Boolean {
+        if (eof) return false
+        if (chunkRem > 0L) return true
+        if (needCrlfAfterChunk) {
+            val first = inp.read()
+            if (first == '\r'.code) {
+                val second = inp.read()
+                if (second >= 0 && second != '\n'.code) {
+                    throw IOException("Malformed HTTP chunk terminator ($second)")
+                }
+            } else if (first >= 0 && first != '\n'.code) {
+                throw IOException("Expected CRLF after HTTP chunk, got $first")
+            }
+            needCrlfAfterChunk = false
+        }
+        val line = readAsciiLine() ?: run {
+            eof = true
+            return false
+        }
+        val hexPart = line.substringBefore(';').trim()
+        val sz = hexPart.toLongOrNull(16)
+            ?: throw IOException("Invalid HTTP chunk size header: '$hexPart'")
+        if (sz == 0L) {
+            while (true) {
+                val trailer = readAsciiLine() ?: break
+                if (trailer.isEmpty()) break
+            }
+            eof = true
+            return false
+        }
+        chunkRem = sz
+        needCrlfAfterChunk = true
+        return true
+    }
+
+    override fun read(): Int {
+        if (!advanceChunk()) return -1
+        val b = inp.read()
+        if (b < 0) throw EOFException("Unexpected EOF inside HTTP chunk")
+        chunkRem--
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len <= 0) return 0
+        if (!advanceChunk()) return -1
+        val want = minOf(len.toLong(), chunkRem).toInt()
+        val n = inp.read(b, off, want)
+        if (n <= 0) throw EOFException("Unexpected EOF inside HTTP chunk")
+        chunkRem -= n.toLong()
+        return n
+    }
+
+    override fun close() {
+        runCatching { inp.close() }
+    }
+}
+
 object HybridClient {
+    const val CHUNKED_UPLOAD_SIZE_BYTES = 4 * 1024 * 1024
+    const val CHUNKED_UPLOAD_THRESHOLD_BYTES = 4L * 1024L * 1024L
+
+    private const val LAN_CONNECT_TIMEOUT_MS = 400
+    private const val LAN_DISCOVER_CONNECT_TIMEOUT_MS = 500
+    private const val TAILSCALE_PROBE_TIMEOUT_MS = 1_500
+    private const val CLOUDFLARE_PROBE_TIMEOUT_MS = 2_500
+
     @Volatile
     var strictEncryptionEnabled: Boolean = false
 
@@ -170,7 +283,24 @@ object HybridClient {
     var peerStreamEncSupported: Boolean = false
 
     @Volatile
+    var lastRouteDiagnostic: String = ""
+
+    @Volatile
+    var lastConnectedRoute: String = ""
+
+    @Volatile
     private var cachedAppCtx: Context? = null
+
+    private val lastGoodRoute = AtomicReference<Pair<String, Long>?>(null)
+
+    fun warmContext(ctx: Context) {
+        cachedAppCtx = ctx.applicationContext
+    }
+
+    fun clearRouteCache() {
+        lastGoodRoute.set(null)
+        lastConnectedRoute = ""
+    }
 
     private fun extractTunnelHost(tunnelUrl: String): String? {
         val raw = tunnelUrl.trim().removePrefix("https://").removePrefix("http://")
@@ -230,71 +360,137 @@ object HybridClient {
         return sslSock
     }
 
+    private fun shortErr(t: Throwable): String {
+        val msg = t.message?.trim().orEmpty()
+        return if (msg.isNotEmpty()) "${t.javaClass.simpleName}($msg)" else t.javaClass.simpleName
+    }
+
+    private fun recordRouteSuccess(
+        ctx: Context?,
+        routeLabel: String,
+        connectMs: Long,
+        priorFailures: List<String> = emptyList(),
+    ) {
+        val prev = lastConnectedRoute
+        lastGoodRoute.set(routeLabel to SystemClock.elapsedRealtime())
+        lastConnectedRoute = routeLabel
+        val diag = if (priorFailures.isEmpty()) {
+            "Connected via $routeLabel (${connectMs}ms)"
+        } else {
+            "Connected via $routeLabel (${connectMs}ms) after [${priorFailures.joinToString("; ")}]"
+        }
+        lastRouteDiagnostic = diag
+        if (ctx != null) {
+            Prefs.setLastGoodRoute(ctx, routeLabel)
+            Prefs.setLastRouteDiagnostic(ctx, diag)
+        }
+        if (prev != routeLabel || priorFailures.isNotEmpty()) {
+            NensLog.i("Route", diag)
+        }
+    }
+
     fun connectToPc(cfg: PairedPcConfig, ctx: Context? = null): Pair<Socket, HybridEndpoint> {
         if (ctx != null) cachedAppCtx = ctx.applicationContext
         val effectiveCtx = ctx ?: cachedAppCtx
+        var effCfg = cfg
         val cellularOnly = NetworkHelper.isCellularOnly(effectiveCtx)
+        val localIps = NetworkHelper.detectLocalIps()
+        val tailscaleVpnActive = NetworkHelper.isTailscaleVpnActive(effectiveCtx)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val memRoute = lastGoodRoute.get()?.takeIf { nowElapsed - it.second < 90_000L }?.first
+        val persistedRoute = effectiveCtx?.let { Prefs.getLastGoodRoute(it) }
+        val recentRoute = memRoute ?: persistedRoute
 
-        val candidates = mutableListOf<Triple<HybridEndpoint, Int, Boolean>>()
-        val lanIp = cfg.pcLanIp.trim()
-        if (lanIp.isNotEmpty() && !cellularOnly) {
-            candidates.add(Triple(HybridEndpoint(lanIp, cfg.pcPort, "Local Wi-Fi", false), 450, false))
-        }
-        val tunnelHost = extractTunnelHost(cfg.pcTunnelUrl)
-        if (tunnelHost != null) {
-            candidates.add(Triple(HybridEndpoint(tunnelHost, 443, "Cloudflare 443", true), 3500, true))
-        }
-        if (cfg.pcTailscaleIp.isNotBlank()) {
-            candidates.add(Triple(HybridEndpoint(cfg.pcTailscaleIp.trim(), cfg.pcPort, "Tailscale", false), 7000, false))
-        }
-
+        val diagNotes = mutableListOf<String>()
         var lastErr: Throwable? = null
         var triedLanDiscovery = false
+        val lanIp = effCfg.pcLanIp.trim()
 
-        // 1) Try Local Wi-Fi IP first (skip immediately on cellular-only connections)
+        // 1) Local Wi-Fi IP first (400ms fast timeout, skip on cellular-only connections)
         if (lanIp.isNotEmpty() && !cellularOnly) {
+            val t0 = SystemClock.elapsedRealtime()
             val sock = Socket()
             try {
-                sock.connect(InetSocketAddress(lanIp, cfg.pcPort), 450)
+                sock.connect(InetSocketAddress(lanIp, effCfg.pcPort), LAN_CONNECT_TIMEOUT_MS)
                 sock.soTimeout = 45_000
-                return sock to HybridEndpoint(lanIp, cfg.pcPort, "Local Wi-Fi", false)
+                val ep = HybridEndpoint(lanIp, effCfg.pcPort, "Local Wi-Fi", false)
+                recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
+                return sock to ep
             } catch (t: Throwable) {
                 lastErr = t
+                diagNotes.add("LAN($lanIp:${effCfg.pcPort}): ${shortErr(t)}")
                 runCatching { sock.close() }
             }
+        } else {
+            diagNotes.add(if (cellularOnly) "LAN: skipped(cellular)" else "LAN: none")
         }
 
         // 2) Auto-discover updated PC LAN IP on Wi-Fi if saved LAN failed/missing
-        val localIps = NetworkHelper.detectLocalIps()
         if (!cellularOnly && localIps.lanIp.isNotBlank()) {
             triedLanDiscovery = true
-            val found = discoverPcOnLan(cfg.pcPort, 550)
-            if (found != null && found.lanIp.isNotBlank() && found.lanIp != lanIp) {
+            val found = discoverPcOnLan(effCfg.pcPort, 450)
+            if (found != null) {
                 if (effectiveCtx != null) {
-                    Prefs.updatePcNetworkMetadata(
+                    effCfg = Prefs.updatePcNetworkMetadata(
                         effectiveCtx,
                         pcName = found.pcName,
                         lanIp = found.lanIp,
                         tailscaleIp = found.tailscaleIp,
                         tunnelUrl = found.tunnelUrl,
                         pcMac = found.pcMac,
+                    ) ?: effCfg
+                } else {
+                    effCfg = effCfg.copy(
+                        pcLanIp = found.lanIp.ifBlank { effCfg.pcLanIp },
+                        pcTailscaleIp = found.tailscaleIp.ifBlank { effCfg.pcTailscaleIp },
+                        pcTunnelUrl = found.tunnelUrl.ifBlank { effCfg.pcTunnelUrl },
                     )
                 }
-                val sock = Socket()
-                try {
-                    sock.connect(InetSocketAddress(found.lanIp, found.port), 600)
-                    sock.soTimeout = 45_000
-                    return sock to HybridEndpoint(found.lanIp, found.port, "Local Wi-Fi", false)
-                } catch (t: Throwable) {
-                    lastErr = t
-                    runCatching { sock.close() }
+                if (found.lanIp.isNotBlank() && found.lanIp != lanIp) {
+                    val t0 = SystemClock.elapsedRealtime()
+                    val sock = Socket()
+                    try {
+                        sock.connect(InetSocketAddress(found.lanIp, found.port), LAN_DISCOVER_CONNECT_TIMEOUT_MS)
+                        sock.soTimeout = 45_000
+                        val ep = HybridEndpoint(found.lanIp, found.port, "Local Wi-Fi", false)
+                        recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0, diagNotes)
+                        return sock to ep
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        diagNotes.add("LAN-discover(${found.lanIp}:${found.port}): ${shortErr(t)}")
+                        runCatching { sock.close() }
+                    }
                 }
+            } else {
+                diagNotes.add("UDP-discover: no reply")
             }
         }
 
-        // 3) Failover to Cloudflare 443 (HTTPS) and Tailscale (7000ms)
-        for ((ep, timeoutMs, isTls) in candidates) {
-            if (!isTls && ep.routeLabel == "Local Wi-Fi") continue
+        // 3) Smart remote priority: Tailscale (100.x.x.x:port, fast 1.5s probe) -> Cloudflare 443.
+        // Whenever Tailscale VPN is active, direct Tailscale ALWAYS takes priority over Cloudflare 443.
+        val tunnelHost = extractTunnelHost(effCfg.pcTunnelUrl)
+        val tsIp = effCfg.pcTailscaleIp.trim()
+        val remoteCandidates = mutableListOf<Triple<HybridEndpoint, Int, Boolean>>()
+        val preferCloudflareFirst = !tailscaleVpnActive && recentRoute == "Cloudflare 443" && tunnelHost != null
+
+        if (preferCloudflareFirst) {
+            remoteCandidates.add(Triple(HybridEndpoint(tunnelHost!!, 443, "Cloudflare 443", true), CLOUDFLARE_PROBE_TIMEOUT_MS, true))
+            if (tsIp.isNotEmpty()) {
+                remoteCandidates.add(Triple(HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false), TAILSCALE_PROBE_TIMEOUT_MS, false))
+            }
+        } else {
+            if (tsIp.isNotEmpty()) {
+                remoteCandidates.add(Triple(HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false), TAILSCALE_PROBE_TIMEOUT_MS, false))
+            } else if (tailscaleVpnActive) {
+                diagNotes.add("Tailscale: VPN active (${localIps.tailscaleIp}) but PC tailscale_ip missing")
+            }
+            if (tunnelHost != null) {
+                remoteCandidates.add(Triple(HybridEndpoint(tunnelHost, 443, "Cloudflare 443", true), CLOUDFLARE_PROBE_TIMEOUT_MS, true))
+            }
+        }
+
+        for ((ep, timeoutMs, isTls) in remoteCandidates) {
+            val t0 = SystemClock.elapsedRealtime()
             var s: Socket? = null
             try {
                 s = if (isTls) {
@@ -305,14 +501,33 @@ object HybridClient {
                         soTimeout = 45_000
                     }
                 }
+                val dt = SystemClock.elapsedRealtime() - t0
+                recordRouteSuccess(effectiveCtx, ep.routeLabel, dt, diagNotes)
                 return s to ep
             } catch (t: Throwable) {
                 lastErr = t
+                diagNotes.add("${ep.routeLabel}(${ep.host}:${ep.port}): ${shortErr(t)}")
                 runCatching { s?.close() }
             }
         }
-        val hint = if (triedLanDiscovery) "Wi-Fi/Discovery, Cloudflare 443, and Tailscale" else "Wi-Fi, Cloudflare 443, and Tailscale"
-        throw IllegalStateException("PC unreachable via $hint: ${lastErr?.message ?: "no route"}")
+        if (NetworkHelper.isCaptivePortalOrUnvalidatedWifi(effectiveCtx)) {
+            val summary = diagNotes.joinToString("; ")
+            lastRouteDiagnostic = summary
+            if (effectiveCtx != null) {
+                Prefs.setLastRouteStatus(effectiveCtx, "Wi-Fi login required")
+                Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
+            }
+            NensLog.w("Route", "Captive portal Wi-Fi detected: $summary")
+            throw IllegalStateException("Wi-Fi requires browser login (captive portal)")
+        }
+        val summary = diagNotes.joinToString("; ").ifBlank { lastErr?.message ?: "no route" }
+        lastRouteDiagnostic = summary
+        if (effectiveCtx != null) {
+            Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
+        }
+        NensLog.e("Route", "PC unreachable (tsVpn=$tailscaleVpnActive, cellular=$cellularOnly): $summary")
+        val hint = if (triedLanDiscovery) "Wi-Fi/Discovery, Tailscale, and Cloudflare 443" else "Wi-Fi, Tailscale, and Cloudflare 443"
+        throw IllegalStateException("PC unreachable via $hint [$summary]")
     }
 
     fun sendHello(ctx: Context, cfg: PairedPcConfig, isPair: Boolean): String {
@@ -388,6 +603,7 @@ object HybridClient {
         continuityTarget = continuityTarget,
         cancelFlag = null,
         activeSocketRef = null,
+        resumeState = null,
         onProgress = onProgress,
     )
 
@@ -399,18 +615,69 @@ object HybridClient {
         cancelFlag: AtomicBoolean?,
         activeSocketRef: AtomicReference<Socket?>?,
         onProgress: (Long, Long, String) -> Unit,
+    ): TransferRecord = sendUriToPc(
+        ctx = ctx,
+        cfg = cfg,
+        uri = uri,
+        continuityTarget = continuityTarget,
+        cancelFlag = cancelFlag,
+        activeSocketRef = activeSocketRef,
+        resumeState = null,
+        onProgress = onProgress,
+    )
+
+    fun sendUriToPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        uri: Uri,
+        continuityTarget: String? = null,
+        cancelFlag: AtomicBoolean?,
+        activeSocketRef: AtomicReference<Socket?>?,
+        resumeState: ChunkResumeState?,
+        onProgress: (Long, Long, String) -> Unit,
     ): TransferRecord {
         if (cancelFlag?.get() == true) {
-            throw java.util.concurrent.CancellationException("Transfer cancelled")
+            throw CancellationException("Transfer cancelled")
         }
         val (rawName, probedSize) = resolveUriMeta(ctx, uri)
         val totalBytes = if (probedSize >= 0L) probedSize else run {
             ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
         }
+        if (totalBytes > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            val state = resumeState ?: ChunkResumeState(
+                uploadId = UUID.randomUUID().toString().replace("-", "").take(32),
+            )
+            for (completePass in 0..1) {
+                val input: InputStream = ctx.contentResolver.openInputStream(uri)
+                    ?: error("Cannot open selected item for reading")
+                try {
+                    return input.use { inp ->
+                        sendStreamChunkedToPc(
+                            ctx = ctx,
+                            cfg = cfg,
+                            fileName = rawName,
+                            knownSize = totalBytes,
+                            input = inp,
+                            continuityTarget = continuityTarget,
+                            cancelFlag = cancelFlag,
+                            activeSocketRef = activeSocketRef,
+                            resumeState = state,
+                            onProgress = onProgress,
+                        )
+                    }
+                } catch (_: ChunkedUploadUnsupportedException) {
+                    NensLog.w("Upload", "PC returned 404 on /upload/chunk; falling back to /upload for $rawName")
+                    break
+                } catch (mc: MissingChunksException) {
+                    NensLog.w("Upload", "PC reported missing chunks ${mc.missing} on /upload/complete; repairing")
+                    if (completePass == 1) throw mc
+                }
+            }
+        }
         val input: InputStream = ctx.contentResolver.openInputStream(uri)
             ?: error("Cannot open selected item for reading")
         return input.use { inp ->
-            sendStreamToPc(
+            sendStreamSingleToPc(
                 ctx = ctx,
                 cfg = cfg,
                 fileName = rawName,
@@ -456,13 +723,442 @@ object HybridClient {
         onProgress: (Long, Long, String) -> Unit,
     ): TransferRecord {
         if (cancelFlag?.get() == true) {
-            throw java.util.concurrent.CancellationException("Transfer cancelled")
+            throw CancellationException("Transfer cancelled")
+        }
+        if (knownSize > CHUNKED_UPLOAD_THRESHOLD_BYTES) {
+            try {
+                return sendStreamChunkedToPc(
+                    ctx = ctx,
+                    cfg = cfg,
+                    fileName = fileName,
+                    knownSize = knownSize,
+                    input = input,
+                    continuityTarget = continuityTarget,
+                    cancelFlag = cancelFlag,
+                    activeSocketRef = activeSocketRef,
+                    resumeState = null,
+                    onProgress = onProgress,
+                )
+            } catch (unsupported: ChunkedUploadUnsupportedException) {
+                NensLog.w("Upload", "PC returned 404 on /upload/chunk; falling back to /upload for $fileName")
+                val combined = if (unsupported.firstChunkCopy != null) {
+                    SequenceInputStream(ByteArrayInputStream(unsupported.firstChunkCopy), input)
+                } else {
+                    input
+                }
+                return sendStreamSingleToPc(
+                    ctx = ctx,
+                    cfg = cfg,
+                    fileName = fileName,
+                    knownSize = knownSize,
+                    input = combined,
+                    continuityTarget = continuityTarget,
+                    cancelFlag = cancelFlag,
+                    activeSocketRef = activeSocketRef,
+                    onProgress = onProgress,
+                )
+            }
+        }
+        return sendStreamSingleToPc(
+            ctx = ctx,
+            cfg = cfg,
+            fileName = fileName,
+            knownSize = knownSize,
+            input = input,
+            continuityTarget = continuityTarget,
+            cancelFlag = cancelFlag,
+            activeSocketRef = activeSocketRef,
+            onProgress = onProgress,
+        )
+    }
+
+    private class MissingChunksException(val missing: List<Int>) :
+        IOException("Missing chunks on server: $missing")
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val hex = CharArray(bytes.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        bytesToHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    private fun skipFully(inp: InputStream, bytesToSkip: Long) {
+        var rem = bytesToSkip
+        var scratch: ByteArray? = null
+        while (rem > 0L) {
+            val skipped = inp.skip(rem)
+            if (skipped > 0L) {
+                rem -= skipped
+            } else {
+                val buf = scratch ?: ByteArray(65_536).also { scratch = it }
+                val n = inp.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                if (n < 0) throw EOFException("Unexpected EOF while skipping $bytesToSkip bytes")
+                rem -= n.toLong()
+            }
+        }
+    }
+
+    private fun readUpToExact(inp: InputStream, buf: ByteArray, maxLen: Int): Int {
+        var off = 0
+        while (off < maxLen) {
+            val n = inp.read(buf, off, maxLen - off)
+            if (n < 0) break
+            off += n
+        }
+        return off
+    }
+
+    private fun sendStreamChunkedToPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        fileName: String,
+        knownSize: Long,
+        input: InputStream,
+        continuityTarget: String?,
+        cancelFlag: AtomicBoolean?,
+        activeSocketRef: AtomicReference<Socket?>?,
+        resumeState: ChunkResumeState?,
+        onProgress: (Long, Long, String) -> Unit,
+    ): TransferRecord {
+        val state = resumeState ?: ChunkResumeState(
+            uploadId = UUID.randomUUID().toString().replace("-", "").take(32),
+        )
+        val totalChunks = ((knownSize + CHUNKED_UPLOAD_SIZE_BYTES - 1L) / CHUNKED_UPLOAD_SIZE_BYTES)
+            .toInt()
+            .coerceAtLeast(1)
+        val encKey = CryptoHelper.deriveKey(cfg.token)
+        val encName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+        val phoneName = NetworkHelper.deviceName(ctx)
+        val encPhone = URLEncoder.encode(phoneName, "UTF-8").replace("+", "%20")
+
+        var lastRoute = lastConnectedRoute.ifBlank { "Connecting..." }
+        val confirmedAtStart = state.totalConfirmedBytes()
+        if (confirmedAtStart > 0L) {
+            NensLog.i(
+                "UploadChunk",
+                "Resuming uploadId=${state.uploadId} file=$fileName chunksDone=${state.completedChunks.size}/$totalChunks ($confirmedAtStart/$knownSize B)",
+            )
+        } else {
+            NensLog.i(
+                "UploadChunk",
+                "Starting 4MB chunked uploadId=${state.uploadId} file=$fileName size=$knownSize totalChunks=$totalChunks",
+            )
+        }
+        onProgress(confirmedAtStart, knownSize, lastRoute)
+
+        val chunkBuf = ByteArray(CHUNKED_UPLOAD_SIZE_BYTES)
+        val fullDigest = MessageDigest.getInstance("SHA-256")
+        var skippedAnyChunk = false
+        var actualTotalBytes = 0L
+
+        for (chunkIndex in 0 until totalChunks) {
+            if (cancelFlag?.get() == true) {
+                throw CancellationException("Transfer cancelled")
+            }
+            val expectedLen = minOf(
+                CHUNKED_UPLOAD_SIZE_BYTES.toLong(),
+                knownSize - chunkIndex.toLong() * CHUNKED_UPLOAD_SIZE_BYTES,
+            ).toInt().coerceAtLeast(0)
+
+            if (chunkIndex in state.completedChunks) {
+                skippedAnyChunk = true
+                skipFully(input, expectedLen.toLong())
+                val confirmedSize = state.confirmedChunkBytes[chunkIndex] ?: expectedLen.toLong()
+                actualTotalBytes += confirmedSize
+                continue
+            }
+
+            val readLen = readUpToExact(input, chunkBuf, expectedLen)
+            if (readLen <= 0) {
+                if (chunkIndex == 0) error("Selected file is empty")
+                break
+            }
+            actualTotalBytes += readLen.toLong()
+            val plainChunk = if (readLen == chunkBuf.size) chunkBuf else chunkBuf.copyOf(readLen)
+            if (!skippedAnyChunk) {
+                fullDigest.update(plainChunk)
+            }
+            val chunkSha = sha256Hex(plainChunk)
+            val baseConfirmed = state.totalConfirmedBytes()
+
+            var chunkSuccess = false
+            var lastChunkErr: Throwable? = null
+            for (chunkAttempt in 0..2) {
+                if (cancelFlag?.get() == true) {
+                    throw CancellationException("Transfer cancelled")
+                }
+                try {
+                    val epRoute = uploadSingleChunk(
+                        ctx = ctx,
+                        cfg = cfg,
+                        encKey = encKey,
+                        uploadId = state.uploadId,
+                        chunkIndex = chunkIndex,
+                        totalChunks = totalChunks,
+                        encName = encName,
+                        encPhone = encPhone,
+                        knownSize = knownSize,
+                        continuityTarget = continuityTarget,
+                        plainChunk = plainChunk,
+                        chunkSha256 = chunkSha,
+                        baseConfirmedBytes = baseConfirmed,
+                        cancelFlag = cancelFlag,
+                        activeSocketRef = activeSocketRef,
+                        onProgress = onProgress,
+                    )
+                    lastRoute = epRoute
+                    state.completedChunks.add(chunkIndex)
+                    state.confirmedChunkBytes[chunkIndex] = readLen.toLong()
+                    onProgress(state.totalConfirmedBytes(), knownSize, lastRoute)
+                    chunkSuccess = true
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (unsupported: ChunkedUploadUnsupportedException) {
+                    throw unsupported
+                } catch (t: Throwable) {
+                    lastChunkErr = t
+                    NensLog.w(
+                        "UploadChunk",
+                        "Chunk $chunkIndex/$totalChunks attempt ${chunkAttempt + 1}/3 failed for $fileName",
+                        t,
+                    )
+                    if (t.message?.contains("HTTP 401") == true) throw t
+                    if (chunkAttempt < 2) {
+                        Thread.sleep(450L * (chunkAttempt + 1))
+                    }
+                }
+            }
+            if (!chunkSuccess) {
+                throw lastChunkErr ?: IOException("Chunk $chunkIndex upload failed")
+            }
+        }
+
+        if (!skippedAnyChunk && state.fullSha256 == null) {
+            state.fullSha256 = bytesToHex(fullDigest.digest())
+        }
+
+        val finalSize = maxOf(knownSize, actualTotalBytes)
+        return completeChunkedUpload(
+            ctx = ctx,
+            cfg = cfg,
+            uploadId = state.uploadId,
+            totalChunks = totalChunks,
+            fileName = fileName,
+            totalSize = finalSize,
+            phoneName = phoneName,
+            continuityTarget = continuityTarget,
+            resumeState = state,
+        )
+    }
+
+    private fun uploadSingleChunk(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        encKey: ByteArray,
+        uploadId: String,
+        chunkIndex: Int,
+        totalChunks: Int,
+        encName: String,
+        encPhone: String,
+        knownSize: Long,
+        continuityTarget: String?,
+        plainChunk: ByteArray,
+        chunkSha256: String,
+        baseConfirmedBytes: Long,
+        cancelFlag: AtomicBoolean?,
+        activeSocketRef: AtomicReference<Socket?>?,
+        onProgress: (Long, Long, String) -> Unit,
+    ): String {
+        val ts = CryptoHelper.currentUnixSecs()
+        val aad = CryptoHelper.buildV2Aad("POST", "/upload/chunk", ts)
+        val (nonce, cipherBytes) = CryptoHelper.encryptWithAad(encKey, plainChunk, aad)
+        val nonceB64 = CryptoHelper.encodeNonce(nonce)
+
+        val query = buildString {
+            append("/upload/chunk?upload_id=").append(URLEncoder.encode(uploadId, "UTF-8"))
+            append("&chunk_index=").append(chunkIndex)
+            append("&total_chunks=").append(totalChunks)
+            append("&filename=").append(encName)
+        }
+
+        val (sock, ep) = connectToPc(cfg, ctx)
+        activeSocketRef?.set(sock)
+        try {
+            sock.use { s ->
+                s.soTimeout = 60_000
+                val os = BufferedOutputStream(s.getOutputStream(), 65_536)
+                val hdr = buildString {
+                    append("POST $query HTTP/1.1\r\n")
+                    append("Host: ${ep.hostHeader()}\r\n")
+                    append("Authorization: Bearer ${cfg.token}\r\n")
+                    append("X-Upload-Id: $uploadId\r\n")
+                    append("X-Chunk-Index: $chunkIndex\r\n")
+                    append("X-Total-Chunks: $totalChunks\r\n")
+                    append("X-File-Name: $encName\r\n")
+                    append("X-File-Size: $knownSize\r\n")
+                    append("X-Chunk-Sha256: $chunkSha256\r\n")
+                    append("X-Phone-Name: $encPhone\r\n")
+                    if (!continuityTarget.isNullOrBlank()) {
+                        append("X-Continuity-Target: $continuityTarget\r\n")
+                    }
+                    append("Content-Type: application/octet-stream\r\n")
+                    append("Content-Length: ${cipherBytes.size}\r\n")
+                    append("X-Nens-Enc: aes256gcm-v2\r\n")
+                    append("X-Nens-Nonce: $nonceB64\r\n")
+                    append("X-Nens-Ts: $ts\r\n")
+                    append("Connection: close\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                os.write(hdr)
+
+                var off = 0
+                val sliceSize = 65_536
+                var lastUi = 0L
+                val plainTotal = plainChunk.size.toLong()
+                while (off < cipherBytes.size) {
+                    if (cancelFlag?.get() == true) {
+                        throw CancellationException("Transfer cancelled")
+                    }
+                    val n = minOf(sliceSize, cipherBytes.size - off)
+                    os.write(cipherBytes, off, n)
+                    off += n
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUi >= 90L) {
+                        lastUi = now
+                        val fracPlain = (plainTotal * off) / cipherBytes.size.coerceAtLeast(1)
+                        onProgress((baseConfirmedBytes + fracPlain).coerceAtMost(knownSize), knownSize, ep.routeLabel)
+                    }
+                }
+                os.flush()
+
+                val inp = s.getInputStream().buffered(16_384)
+                val respHdr = readHeaderBlock(inp) ?: error("Empty response from PC on /upload/chunk")
+                val status = parseHttpStatusCode(respHdr)
+                val rawResp = readHttpResponseBodyBytes(inp, respHdr)
+                if (status == 404 && chunkIndex == 0) {
+                    throw ChunkedUploadUnsupportedException(plainChunk.copyOf())
+                }
+                val plainResp = runCatching {
+                    decryptResponseBody(
+                        ctx = ctx,
+                        key = encKey,
+                        method = "POST",
+                        pathOnly = "/upload/chunk",
+                        initHdr = respHdr,
+                        rawBytes = rawResp,
+                        requireEnc = false,
+                    )
+                }.getOrElse { rawResp }
+                if (status !in 200..299) {
+                    val bodyMsg = runCatching { plainResp.toString(Charsets.UTF_8) }.getOrDefault("")
+                    error("PC rejected chunk $chunkIndex: HTTP $status $bodyMsg")
+                }
+                return ep.routeLabel
+            }
+        } finally {
+            activeSocketRef?.compareAndSet(sock, null)
+        }
+    }
+
+    private fun completeChunkedUpload(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        uploadId: String,
+        totalChunks: Int,
+        fileName: String,
+        totalSize: Long,
+        phoneName: String,
+        continuityTarget: String?,
+        resumeState: ChunkResumeState,
+    ): TransferRecord {
+        val payload = JSONObject()
+            .put("upload_id", uploadId)
+            .put("total_chunks", totalChunks)
+            .put("filename", fileName)
+            .put("total_size", totalSize)
+            .put("phone_name", phoneName)
+            .put("continuity_target", continuityTarget.orEmpty())
+        resumeState.fullSha256?.let { payload.put("sha256", it) }
+
+        val (status, respBytes, route) = sendHttpRawRequest(
+            cfg = cfg,
+            method = "POST",
+            pathAndQuery = "/upload/complete",
+            contentType = "application/json",
+            body = payload.toString().toByteArray(Charsets.UTF_8),
+            ctx = ctx,
+            encryptPayload = true,
+            timeoutMs = 120_000,
+        )
+        val respText = respBytes.toString(Charsets.UTF_8)
+        val json = runCatching { JSONObject(respText) }.getOrNull()
+        if (status !in 200..299) {
+            val errCode = json?.optString("error", "").orEmpty()
+            if (errCode == "missing_chunks") {
+                val arr = json?.optJSONArray("missing")
+                val missingList = mutableListOf<Int>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val idx = arr.optInt(i, -1)
+                        if (idx >= 0) {
+                            missingList.add(idx)
+                            resumeState.completedChunks.remove(idx)
+                            resumeState.confirmedChunkBytes.remove(idx)
+                        }
+                    }
+                }
+                if (missingList.isNotEmpty()) {
+                    throw MissingChunksException(missingList)
+                }
+            } else if (errCode == "file_sha256_mismatch") {
+                resumeState.completedChunks.clear()
+                resumeState.confirmedChunkBytes.clear()
+                resumeState.fullSha256 = null
+            }
+            error("PC rejected /upload/complete: HTTP $status $respText")
+        }
+
+        val savedName = json?.optString("saved_as", fileName)?.ifBlank { fileName } ?: fileName
+        val savedBytes = json?.optLong("bytes", totalSize)?.takeIf { it > 0L } ?: totalSize
+        val rec = TransferRecord(
+            direction = "Phone -> PC",
+            fileName = savedName,
+            bytes = savedBytes,
+            route = route,
+            timestampMs = System.currentTimeMillis(),
+        )
+        Prefs.appendHistory(ctx, rec)
+        Prefs.setLastRouteStatus(ctx, "Connected · $route")
+        NensLog.i("UploadChunk", "Completed $savedName ($savedBytes B, $totalChunks chunks) via $route")
+        return rec
+    }
+
+    private fun sendStreamSingleToPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        fileName: String,
+        knownSize: Long,
+        input: InputStream,
+        continuityTarget: String? = null,
+        cancelFlag: AtomicBoolean?,
+        activeSocketRef: AtomicReference<Socket?>?,
+        onProgress: (Long, Long, String) -> Unit,
+    ): TransferRecord {
+        if (cancelFlag?.get() == true) {
+            throw CancellationException("Transfer cancelled")
         }
         if (!peerStreamEncSupported) {
             runCatching { sendHello(ctx, cfg, isPair = false) }
         }
         if (cancelFlag?.get() == true) {
-            throw java.util.concurrent.CancellationException("Transfer cancelled")
+            throw CancellationException("Transfer cancelled")
         }
         val useStreamEnc = peerStreamEncSupported || strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
         val encKey = if (useStreamEnc) CryptoHelper.deriveKey(cfg.token) else null
@@ -513,12 +1209,12 @@ object HybridClient {
                 onProgress(0L, knownSize.coerceAtLeast(0L), ep.routeLabel)
                 while (true) {
                     if (cancelFlag?.get() == true) {
-                        throw java.util.concurrent.CancellationException("Transfer cancelled")
+                        throw CancellationException("Transfer cancelled")
                     }
                     val n = input.read(buf)
                     if (n <= 0) break
                     if (cancelFlag?.get() == true) {
-                        throw java.util.concurrent.CancellationException("Transfer cancelled")
+                        throw CancellationException("Transfer cancelled")
                     }
                     if (useStreamEnc && encKey != null) {
                         CryptoHelper.writeChunkedFrame(os, encKey, buf, 0, n)
@@ -537,7 +1233,7 @@ object HybridClient {
                     }
                 }
                 if (cancelFlag?.get() == true) {
-                    throw java.util.concurrent.CancellationException("Transfer cancelled")
+                    throw CancellationException("Transfer cancelled")
                 }
                 if (useStreamEnc) {
                     CryptoHelper.writeChunkedEof(os)
@@ -551,6 +1247,7 @@ object HybridClient {
                 val status = parseHttpStatusCode(respHdr)
                 if (status !in 200..299) {
                     val statusLine = respHdr.lineSequence().firstOrNull().orEmpty()
+                    NensLog.e("Upload", "PC rejected /upload for $fileName: $statusLine")
                     error("PC rejected upload: $statusLine")
                 }
                 val rec = TransferRecord(
@@ -562,10 +1259,87 @@ object HybridClient {
                 )
                 Prefs.appendHistory(ctx, rec)
                 Prefs.setLastRouteStatus(ctx, "Connected · ${ep.routeLabel}")
+                NensLog.i("Upload", "Uploaded $fileName ($sent B) via ${ep.routeLabel}")
                 return rec
             }
         } finally {
             activeSocketRef?.compareAndSet(sock, null)
+        }
+    }
+
+    private fun headerHasHttpChunkedTransferEncoding(headerBlock: String): Boolean {
+        for (line in headerBlock.lines()) {
+            val col = line.indexOf(':')
+            if (col > 0 && line.substring(0, col).trim().equals("transfer-encoding", ignoreCase = true)) {
+                if (line.substring(col + 1).contains("chunked", ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun unwrapHttpStream(headerBlock: String, rawInp: InputStream): InputStream {
+        return if (headerHasHttpChunkedTransferEncoding(headerBlock)) {
+            HttpChunkedInputStream(rawInp)
+        } else {
+            rawInp
+        }
+    }
+
+    private fun readHttpResponseBodyBytes(inp: InputStream, headerBlock: String): ByteArray {
+        return if (headerHasHttpChunkedTransferEncoding(headerBlock)) {
+            readBodyBytes(HttpChunkedInputStream(inp), -1)
+        } else {
+            readBodyBytes(inp, parseContentLength(headerBlock))
+        }
+    }
+
+    private fun decryptResponseBody(
+        ctx: Context?,
+        key: ByteArray,
+        method: String,
+        pathOnly: String,
+        initHdr: String,
+        rawBytes: ByteArray,
+        requireEnc: Boolean,
+    ): ByteArray {
+        val activeCtx = ctx ?: cachedAppCtx
+        val strict = strictEncryptionEnabled || (activeCtx != null && Prefs.isStrictEncryptionEnabled(activeCtx))
+        val parsed = CryptoHelper.parseEncHeadersFromBlock(initHdr)
+        return when (parsed?.version) {
+            EncProtocolVersion.V2 -> {
+                val rTs = parsed.tsSecs
+                    ?: throw IOException("Missing X-Nens-Ts in aes256gcm-v2 response")
+                if (kotlin.math.abs(CryptoHelper.currentUnixSecs() - rTs) > CryptoHelper.REPLAY_WINDOW_SECS) {
+                    throw IOException("Response timestamp outside ±30s replay window")
+                }
+                lastResponseUsedV2 = true
+                if (rawBytes.isNotEmpty()) {
+                    val respAad = CryptoHelper.buildV2Aad(method, pathOnly, rTs)
+                    CryptoHelper.decryptWithAad(key, parsed.nonce, rawBytes, respAad)
+                } else {
+                    rawBytes
+                }
+            }
+            EncProtocolVersion.V1 -> {
+                if (strict && pathOnly != "/pair") {
+                    throw IOException("Strict AES-256-GCM v2 required (PC replied v1)")
+                }
+                lastResponseUsedV2 = false
+                if (rawBytes.isNotEmpty()) {
+                    CryptoHelper.decrypt(key, parsed.nonce, rawBytes)
+                } else {
+                    rawBytes
+                }
+            }
+            null -> {
+                if (strict && requireEnc && pathOnly != "/pair") {
+                    throw IOException("Strict AES-256-GCM v2 required (unencrypted response)")
+                }
+                lastResponseUsedV2 = false
+                rawBytes
+            }
         }
     }
 
@@ -668,45 +1442,24 @@ object HybridClient {
             val inp = s.getInputStream().buffered(32_768)
             val initHdr = readHeaderBlock(inp) ?: error("Empty response from PC on $pathAndQuery")
             val status = parseHttpStatusCode(initHdr)
-            val cl = parseContentLength(initHdr)
-            val rawBytes = readBodyBytes(inp, cl)
+            val rawBytes = readHttpResponseBodyBytes(inp, initHdr)
             if (status == 426) {
-                throw java.io.IOException("PC requires AES-256-GCM encryption (HTTP 426)")
+                NensLog.w("HTTP", "HTTP 426 Encryption Required on $method $pathOnly via ${ep.routeLabel}")
+                throw IOException("PC requires AES-256-GCM encryption (HTTP 426)")
             }
-            val parsed = CryptoHelper.parseEncHeadersFromBlock(initHdr)
-            val plainBytes = when (parsed?.version) {
-                EncProtocolVersion.V2 -> {
-                    val rTs = parsed.tsSecs
-                        ?: throw java.io.IOException("Missing X-Nens-Ts in aes256gcm-v2 response")
-                    if (kotlin.math.abs(CryptoHelper.currentUnixSecs() - rTs) > CryptoHelper.REPLAY_WINDOW_SECS) {
-                        throw java.io.IOException("Response timestamp outside ±30s replay window")
-                    }
-                    lastResponseUsedV2 = true
-                    if (rawBytes.isNotEmpty()) {
-                        val respAad = CryptoHelper.buildV2Aad(method, pathOnly, rTs)
-                        CryptoHelper.decryptWithAad(key, parsed.nonce, rawBytes, respAad)
-                    } else {
-                        rawBytes
-                    }
-                }
-                EncProtocolVersion.V1 -> {
-                    if (strict && pathOnly != "/pair") {
-                        throw java.io.IOException("Strict AES-256-GCM v2 required (PC replied v1)")
-                    }
-                    lastResponseUsedV2 = false
-                    if (rawBytes.isNotEmpty()) {
-                        CryptoHelper.decrypt(key, parsed.nonce, rawBytes)
-                    } else {
-                        rawBytes
-                    }
-                }
-                null -> {
-                    if (strict && encryptPayload && pathOnly != "/pair") {
-                        throw java.io.IOException("Strict AES-256-GCM v2 required (unencrypted response)")
-                    }
-                    lastResponseUsedV2 = false
-                    rawBytes
-                }
+            val plainBytes = try {
+                decryptResponseBody(
+                    ctx = activeCtx,
+                    key = key,
+                    method = method,
+                    pathOnly = pathOnly,
+                    initHdr = initHdr,
+                    rawBytes = rawBytes,
+                    requireEnc = encryptPayload,
+                )
+            } catch (t: Throwable) {
+                NensLog.e("Crypto", "Decrypt failed on $method $pathOnly (${ep.routeLabel})", t)
+                throw t
             }
             if (plainBytes.size <= 32_768) {
                 val previewTxt = runCatching { plainBytes.toString(Charsets.UTF_8) }.getOrNull()
@@ -797,8 +1550,16 @@ object HybridClient {
         isCall: Boolean,
         canReply: Boolean = false,
         replyKey: String = "",
+        sbnKey: String = "",
+        groupKey: String = "",
+        messagesJson: JSONArray? = null,
+        imageB64: String? = null,
+        audioB64: String? = null,
+        audioMime: String? = null,
+        isVoiceNote: Boolean = false,
+        voiceNoteSecs: Int? = null,
     ) {
-        val body = JSONObject()
+        val obj = JSONObject()
             .put("phone_name", NetworkHelper.deviceName())
             .put("app_name", appName)
             .put("title", title)
@@ -806,8 +1567,25 @@ object HybridClient {
             .put("is_call", isCall)
             .put("can_reply", canReply)
             .put("reply_key", replyKey)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
+            .put("sbn_key", sbnKey)
+            .put("group_key", groupKey)
+            .put("is_voice_note", isVoiceNote)
+        if (messagesJson != null && messagesJson.length() > 0) {
+            obj.put("messages", messagesJson)
+        }
+        if (!imageB64.isNullOrBlank()) {
+            obj.put("image_b64", imageB64)
+        }
+        if (!audioB64.isNullOrBlank()) {
+            obj.put("audio_b64", audioB64)
+            if (!audioMime.isNullOrBlank()) {
+                obj.put("audio_mime", audioMime)
+            }
+        }
+        if (voiceNoteSecs != null && voiceNoteSecs > 0) {
+            obj.put("voice_note_secs", voiceNoteSecs)
+        }
+        val body = obj.toString().toByteArray(Charsets.UTF_8)
         sendHttpRequest(cfg, "POST", "/phone-notification", "application/json", body)
     }
 
@@ -899,11 +1677,19 @@ object HybridClient {
                 }
             }
             val hdr = String(hdrBuf.toByteArray(), Charsets.UTF_8)
+            if (headerHasHttpChunkedTransferEncoding(hdr)) {
+                val dechunked = HttpChunkedInputStream(stream)
+                val discard = ByteArray(256)
+                while (dechunked.read(discard) > 0) {
+                    // drain chunked keep-alive response without closing underlying socket
+                }
+                return
+            }
             var cl = 0
             for (l in hdr.lines()) {
                 val idx = l.indexOf(':')
                 if (idx > 0 && l.substring(0, idx).trim().equals("content-length", ignoreCase = true)) {
-                    cl = l.substring(idx + 1).trim().toIntOrNull() ?: 0
+                    cl = l.substring(colIndex(l)).trim().toIntOrNull() ?: 0
                 }
             }
             var rem = cl
@@ -914,6 +1700,8 @@ object HybridClient {
                 rem -= n
             }
         }
+
+        private fun colIndex(line: String): Int = line.indexOf(':') + 1
 
         fun sendMove(dx: Int, dy: Int): Boolean =
             sendInputJson(JSONObject().put("type", "move").put("dx", dx).put("dy", dy))
@@ -968,8 +1756,14 @@ object HybridClient {
 
     fun measurePingMs(ctx: Context, cfg: PairedPcConfig): Pair<String, Long> {
         val t0 = SystemClock.elapsedRealtime()
-        val route = sendHello(ctx, cfg, isPair = false)
+        val route = try {
+            sendHello(ctx, cfg, isPair = false)
+        } catch (t: Throwable) {
+            NensLog.w("Ping", "Ping failed", t)
+            throw t
+        }
         val dt = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+        NensLog.i("Ping", "Ping OK route=$route latency=${dt}ms")
         return route to dt
     }
 
@@ -1146,31 +1940,39 @@ object HybridClient {
             val status = parseHttpStatusCode(initHdr)
             if (status != 200) {
                 val statusLine = initHdr.lineSequence().firstOrNull().orEmpty()
+                NensLog.e("Download", "Rejected ${entry.relPath} via ${ep.routeLabel}: $statusLine")
                 error("PC file download rejected: $statusLine")
             }
             val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
+            val httpChunked = headerHasHttpChunkedTransferEncoding(initHdr)
             if (respChunked) peerStreamEncSupported = true
             val strict = strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
             if (strict && !respChunked) {
-                throw java.io.IOException("Strict AES-256-GCM chunked stream required for downloads")
+                NensLog.e("Download", "Strict AES-256-GCM chunked stream missing on ${entry.relPath}")
+                throw IOException("Strict AES-256-GCM chunked stream required for downloads")
             }
+            val httpUnwrapped = unwrapHttpStream(initHdr, rawInp)
             val inp: InputStream = if (respChunked) {
-                CryptoHelper.ChunkedAesGcmInputStream(rawInp, encKey)
+                CryptoHelper.ChunkedAesGcmInputStream(httpUnwrapped, encKey)
             } else {
-                rawInp
+                httpUnwrapped
             }
-            var contentLen = entry.size
+            var parsedContentLen: Long? = null
+            var parsedUnencSize: Long? = null
             for (line in initHdr.lines()) {
                 val col = line.indexOf(':')
                 if (col > 0) {
                     val hk = line.substring(0, col).trim()
-                    if (hk.equals("content-length", ignoreCase = true) ||
-                        hk.equals("x-nens-unencrypted-size", ignoreCase = true)
-                    ) {
-                        contentLen = line.substring(col + 1).trim().toLongOrNull() ?: entry.size
+                    val hv = line.substring(col + 1).trim().toLongOrNull()
+                    if (hk.equals("x-nens-unencrypted-size", ignoreCase = true) && hv != null) {
+                        parsedUnencSize = hv
+                    } else if (hk.equals("content-length", ignoreCase = true) && hv != null) {
+                        parsedContentLen = hv
                     }
                 }
             }
+            val contentLen = parsedUnencSize ?: parsedContentLen ?: entry.size
+            NensLog.i("Download", "Streaming ${entry.name} via ${ep.routeLabel} (aesChunked=$respChunked, httpChunked=$httpChunked, expectedPlain=$contentLen)")
 
             val savedUri: Uri?
             val destStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1194,21 +1996,29 @@ object HybridClient {
             }
 
             var received = 0L
-            destStream.use { out ->
-                val buf = ByteArray(65_536)
-                var lastUi = 0L
-                while (true) {
-                    val n = inp.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    received += n
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastUi >= 90L) {
-                        lastUi = now
-                        onProgress(received, contentLen.coerceAtLeast(received))
+            try {
+                destStream.use { out ->
+                    val buf = ByteArray(65_536)
+                    var lastUi = 0L
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        received += n
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastUi >= 90L) {
+                            lastUi = now
+                            onProgress(received, contentLen.coerceAtLeast(received))
+                        }
                     }
+                    out.flush()
                 }
-                out.flush()
+            } catch (t: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
+                    runCatching { ctx.contentResolver.delete(savedUri, null, null) }
+                }
+                NensLog.e("Download", "Stream failed for ${entry.name} via ${ep.routeLabel} after $received B", t)
+                throw t
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
                 val doneCv = android.content.ContentValues().apply {
@@ -1226,6 +2036,7 @@ object HybridClient {
                 uriString = savedUri?.toString(),
             )
             Prefs.appendHistory(ctx, rec)
+            NensLog.i("Download", "Completed ${entry.name} ($received B) via ${ep.routeLabel}")
             return savedUri to ep.routeLabel
         }
     }
@@ -1352,15 +2163,17 @@ object HybridClient {
 
             var initHdr = ""
             var rawInp: InputStream? = null
+            var streamRoute = ""
             for (attempt in 0..1) {
                 val (s, ep) = connectToPc(cfg)
                 sock = s
+                streamRoute = ep.routeLabel
                 activeSocketRef?.set(s)
                 if (stopFlag.get()) {
                     runCatching { s.close() }
                     return
                 }
-                s.soTimeout = 10_000
+                s.soTimeout = 15_000
                 val hdr = buildString {
                     append("GET $path HTTP/1.1\r\n")
                     append("Host: ${ep.hostHeader()}\r\n")
@@ -1399,14 +2212,17 @@ object HybridClient {
             }
             val respStream = rawInp ?: error("No stream response")
             val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
+            val httpChunked = headerHasHttpChunkedTransferEncoding(initHdr)
             if (respChunked) peerStreamEncSupported = true
             if (strictEncryptionEnabled && !respChunked) {
                 error("Strict AES-256-GCM chunked stream required for screen stream")
             }
+            NensLog.i("ScreenStream", "Started via $streamRoute (aesChunked=$respChunked, httpChunked=$httpChunked)")
+            val httpUnwrapped = unwrapHttpStream(initHdr, respStream)
             val inp: InputStream = if (respChunked) {
-                CryptoHelper.ChunkedAesGcmInputStream(respStream, encKey)
+                CryptoHelper.ChunkedAesGcmInputStream(httpUnwrapped, encKey)
             } else {
-                respStream
+                httpUnwrapped
             }
             val jpegBuf = ByteArrayOutputStream(131_072)
             while (!stopFlag.get()) {
@@ -1440,6 +2256,7 @@ object HybridClient {
             }
         } catch (t: Throwable) {
             if (!stopFlag.get()) {
+                NensLog.e("ScreenStream", "Stream error", t)
                 onError(t.message ?: "Screen stream closed")
             }
         } finally {
@@ -1688,6 +2505,7 @@ object HybridClient {
                 error("Audio stream rejected: ${initHdr.lineSequence().firstOrNull().orEmpty()}")
             }
             val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
+            val httpChunked = headerHasHttpChunkedTransferEncoding(initHdr)
             if (respChunked) peerStreamEncSupported = true
             if (strictEncryptionEnabled && !respChunked) {
                 runCatching { s.close() }
@@ -1695,10 +2513,12 @@ object HybridClient {
             }
             val isAdpcm48 = initHdr.contains("adpcm48", ignoreCase = true) ||
                 initHdr.contains("audio/nens-adpcm", ignoreCase = true)
+            NensLog.i("AudioStream", "Opened via ${ep.routeLabel} (adpcm48=$isAdpcm48, aesChunked=$respChunked, httpChunked=$httpChunked)")
+            val httpUnwrapped = unwrapHttpStream(initHdr, rawInp)
             val outStream: InputStream = if (respChunked) {
-                CryptoHelper.ChunkedAesGcmInputStream(rawInp, encKey)
+                CryptoHelper.ChunkedAesGcmInputStream(httpUnwrapped, encKey)
             } else {
-                rawInp
+                httpUnwrapped
             }
             return AudioStreamHandle(socket = s, input = outStream, isAdpcm48 = isAdpcm48)
         }

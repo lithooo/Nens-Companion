@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,6 +92,7 @@ fun SettingsScreen(
     onTrackpadSensitivityCommit: (Float) -> Unit,
     onRunTestLabTool: (Int) -> Unit,
     onSelectLanguage: (String) -> Unit,
+    onExportLogs: () -> Unit = {},
 ) {
     val perms = state.permissions
     val sets = state.settings
@@ -537,6 +539,56 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // 2.75 Diagnostic Logs Export Card (1-click redacted .log Share Sheet)
+        item {
+            NensCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        tint = NensColors.AccentCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_diag_logs_title),
+                        color = NensColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.settings_diag_logs_sub),
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onExportLogs,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NensColors.AccentCyan.copy(alpha = 0.16f),
+                        contentColor = NensColors.AccentCyan,
+                    ),
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.settings_export_logs),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
