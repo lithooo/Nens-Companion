@@ -1,5 +1,9 @@
 package com.mynotch.companion
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.os.Handler
@@ -10,6 +14,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +48,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,6 +70,7 @@ import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
@@ -90,6 +97,13 @@ class FocusMixerActivity : AppCompatActivity() {
         }
     }
 
+    private val focusPushReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val pushed = MyNotchReceiverService.latestFocusStatus ?: return
+            applyFocusSnapshot(pushed, stateFlow.value.pcName)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
@@ -103,7 +117,12 @@ class FocusMixerActivity : AppCompatActivity() {
             finish()
             return
         }
-        stateFlow.update { it.copy(pcName = cfg.pcName) }
+        stateFlow.update {
+            it.copy(
+                pcName = cfg.pcName,
+                focusStatus = MyNotchReceiverService.latestFocusStatus,
+            )
+        }
 
         setContent {
             val st by stateFlow.collectAsState()
@@ -122,6 +141,11 @@ class FocusMixerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        val filter = IntentFilter().apply {
+            addAction(MyNotchReceiverService.ACTION_FOCUS_SYNCED)
+            addAction(MyNotchReceiverService.ACTION_BROADCAST_STATE)
+        }
+        ContextCompat.registerReceiver(this, focusPushReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         refreshStatus(quiet = false)
         mainHandler.removeCallbacks(pollRunnable)
         mainHandler.postDelayed(pollRunnable, 2_000L)
@@ -129,12 +153,41 @@ class FocusMixerActivity : AppCompatActivity() {
 
     override fun onStop() {
         mainHandler.removeCallbacks(pollRunnable)
+        runCatching { unregisterReceiver(focusPushReceiver) }
         super.onStop()
     }
 
     override fun onDestroy() {
         ioExec.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun applyFocusSnapshot(fs: RemoteFocusStatus, pcName: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (sliderDragging || (now - lastSliderCommitMs < 1_000L)) {
+            val cur = stateFlow.value.focusStatus
+            if (cur != null) {
+                stateFlow.update {
+                    it.copy(
+                        focusStatus = fs.copy(
+                            masterVolumePct = cur.masterVolumePct,
+                            channels = fs.channels.mapIndexed { idx, ch ->
+                                val old = cur.channels.getOrNull(idx)
+                                if (old != null && old.id == ch.id) ch.copy(volumePct = old.volumePct) else ch
+                            },
+                        ),
+                        statusText = "$pcName · Synced",
+                    )
+                }
+                return
+            }
+        }
+        stateFlow.update {
+            it.copy(
+                focusStatus = fs,
+                statusText = "$pcName · Synced",
+            )
+        }
     }
 
     private fun refreshStatus(quiet: Boolean) {
@@ -144,31 +197,7 @@ class FocusMixerActivity : AppCompatActivity() {
                 HybridClient.fetchFocusStatus(this, cfg)
             }.onSuccess { fs ->
                 mainHandler.post {
-                    val now = SystemClock.elapsedRealtime()
-                    if (sliderDragging || (now - lastSliderCommitMs < 1_000L)) {
-                        val cur = stateFlow.value.focusStatus
-                        if (cur != null) {
-                            stateFlow.update {
-                                it.copy(
-                                    focusStatus = fs.copy(
-                                        masterVolumePct = cur.masterVolumePct,
-                                        channels = fs.channels.mapIndexed { idx, ch ->
-                                            val old = cur.channels.getOrNull(idx)
-                                            if (old != null && old.id == ch.id) ch.copy(volumePct = old.volumePct) else ch
-                                        },
-                                    ),
-                                    statusText = "${cfg.pcName} · Synced",
-                                )
-                            }
-                            return@post
-                        }
-                    }
-                    stateFlow.update {
-                        it.copy(
-                            focusStatus = fs,
-                            statusText = "${cfg.pcName} · Synced",
-                        )
-                    }
+                    applyFocusSnapshot(fs, cfg.pcName)
                 }
             }.onFailure { err ->
                 if (!quiet) {
@@ -184,9 +213,13 @@ class FocusMixerActivity : AppCompatActivity() {
         val cfg = Prefs.getPairedPc(this) ?: return
         ioExec.execute {
             runCatching {
-                HybridClient.sendFocusAction(cfg, payload)
-                Thread.sleep(70)
-                refreshStatus(quiet = true)
+                val updated = HybridClient.sendFocusAction(cfg, payload)
+                if (updated != null) {
+                    mainHandler.post { applyFocusSnapshot(updated, cfg.pcName) }
+                } else {
+                    Thread.sleep(70)
+                    refreshStatus(quiet = true)
+                }
             }.onFailure { err ->
                 mainHandler.post {
                     Toast.makeText(this, "Focus action failed: ${err.message}", Toast.LENGTH_SHORT).show()
@@ -206,18 +239,37 @@ private fun FocusMixerComposeScreen(
     onSliderCommitGrace: () -> Unit,
 ) {
     val fs = state.focusStatus
-    val mins = (fs?.remainingSecs ?: 0) / 60
-    val secs = (fs?.remainingSecs ?: 0) % 60
+    var liveSecs by remember(fs?.remainingSecs, fs?.timerRunning, fs?.paused, fs?.mode, fs?.updatedAtMs) {
+        mutableIntStateOf(fs?.remainingSecs ?: 0)
+    }
+    LaunchedEffect(fs?.remainingSecs, fs?.timerRunning, fs?.paused, fs?.mode, fs?.updatedAtMs) {
+        if (fs != null && fs.timerRunning && !fs.paused) {
+            while (true) {
+                delay(1_000L)
+                liveSecs = if (fs.mode == "stopwatch") {
+                    liveSecs + 1
+                } else {
+                    (liveSecs - 1).coerceAtLeast(0)
+                }
+            }
+        }
+    }
+    val mins = liveSecs / 60
+    val secs = liveSecs % 60
+    val modeTitle = when (fs?.mode) {
+        "timer" -> "TIMER"
+        "stopwatch" -> "STOPWATCH"
+        else -> if (fs?.isBreak == true) "BREAK" else "FOCUS"
+    }
     val phaseLabel = when {
         fs == null -> "FOCUS · READY"
-        fs.isBreak && fs.timerRunning -> "BREAK · RUNNING"
-        fs.isBreak -> "BREAK · PAUSED"
-        fs.timerRunning -> "FOCUS · RUNNING"
-        else -> "FOCUS · READY"
+        fs.timerRunning && !fs.paused -> "$modeTitle · RUNNING"
+        fs.paused -> "$modeTitle · PAUSED"
+        else -> "$modeTitle · READY"
     }
     val phaseColor = if (fs?.isBreak == true) NensColors.AccentEmerald else NensColors.AccentCyan
-    val progress = if (fs != null && fs.totalSecs > 0) {
-        1f - (fs.remainingSecs.toFloat() / fs.totalSecs.toFloat()).coerceIn(0f, 1f)
+    val progress = if (fs != null && fs.totalSecs > 0 && fs.mode != "stopwatch") {
+        1f - (liveSecs.toFloat() / fs.totalSecs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -286,20 +338,46 @@ private fun FocusMixerComposeScreen(
             }
         }
 
-        // Pomodoro Timer Hero Card
+        // Pomodoro / Timer / Stopwatch Hero Card
         item {
-            NensCard {
+            NensCard(borderColor = androidx.compose.ui.graphics.Color.Transparent) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("pomodoro" to "Pomodoro", "timer" to "Timer", "stopwatch" to "Stopwatch").forEach { (mKey, mLabel) ->
+                        NensPillChip(
+                            label = mLabel,
+                            selected = (fs?.mode ?: "pomodoro") == mKey,
+                            accent = phaseColor,
+                            onClick = { onSendAction(JSONObject().put("action", "set_mode").put("mode", mKey)) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = phaseLabel,
-                        color = phaseColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = phaseLabel,
+                            color = phaseColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        val presetTxt = fs?.presetLabel?.ifBlank { fs.preset }.orEmpty()
+                        if (presetTxt.isNotBlank()) {
+                            Text(
+                                text = "Preset · $presetTxt",
+                                color = NensColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     NensPillChip(
                         label = if (fs?.deepFocus == true) "Deep Focus: ON" else "Deep Focus: OFF",
                         selected = fs?.deepFocus == true,
@@ -339,12 +417,12 @@ private fun FocusMixerComposeScreen(
                         ),
                     ) {
                         Icon(
-                            imageVector = if (fs?.timerRunning == true) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            imageVector = if (fs?.timerRunning == true && !fs.paused) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (fs?.timerRunning == true) "Pause" else "Start", fontWeight = FontWeight.Bold)
+                        Text(if (fs?.timerRunning == true && !fs.paused) "Pause" else "Start", fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = { onSendAction(JSONObject().put("action", "reset_timer")) },
@@ -360,15 +438,17 @@ private fun FocusMixerComposeScreen(
                         Text("Reset")
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val activeMins = (fs?.totalSecs ?: 1500) / 60
-                    listOf(15, 25, 45, 60).forEach { m ->
-                        NensPillChip(
-                            label = "${m}m",
-                            selected = activeMins == m,
-                            onClick = { onSendAction(JSONObject().put("action", "set_minutes").put("minutes", m)) },
-                        )
+                if (fs?.mode != "stopwatch") {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val activeMins = (fs?.totalSecs ?: 1500) / 60
+                        listOf(15, 25, 45, 60).forEach { m ->
+                            NensPillChip(
+                                label = "${m}m",
+                                selected = activeMins == m,
+                                onClick = { onSendAction(JSONObject().put("action", "set_minutes").put("minutes", m)) },
+                            )
+                        }
                     }
                 }
             }

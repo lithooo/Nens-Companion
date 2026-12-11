@@ -222,16 +222,46 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                val readLogsColor by animateColorAsState(
+                    targetValue = if (perms.readLogsOk) NensColors.AccentEmerald else NensColors.AccentAmber,
+                    animationSpec = tween(260),
+                    label = "readLogsColor",
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (perms.readLogsOk) stringResource(R.string.perm_read_logs_ok) else stringResource(R.string.perm_read_logs_missing),
-                        color = if (perms.readLogsOk) NensColors.AccentEmerald else NensColors.TextMuted,
-                        fontSize = 11.sp,
-                    )
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                        color = readLogsColor.copy(alpha = 0.14f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(readLogsColor),
+                            )
+                            Text(
+                                text = "READ_LOGS: " + if (perms.readLogsOk) {
+                                    stringResource(R.string.perm_read_logs_ok)
+                                } else {
+                                    stringResource(R.string.perm_read_logs_missing)
+                                },
+                                color = readLogsColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     NensPillChip(
                         label = stringResource(R.string.perm_copy_adb),
                         selected = false,

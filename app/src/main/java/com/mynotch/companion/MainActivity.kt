@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -112,7 +113,10 @@ class MainActivity : AppCompatActivity() {
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-        refreshStateFromPrefs()
+            refreshStateFromPrefs()
+            MyNotchReceiverService.latestFocusStatus?.let { fs ->
+                uiState.update { it.copy(focusStatus = fs) }
+            }
         }
     }
 
@@ -121,6 +125,15 @@ class MainActivity : AppCompatActivity() {
             pingNow(silent = true)
             refreshRemoteStatus()
             mainHandler.postDelayed(this, 30_000L)
+        }
+    }
+
+    private val statsPollRunnable = object : Runnable {
+        override fun run() {
+            if (activeTabFlow.value == 1 && uiState.value.isOnline) {
+                refreshSystemStats()
+            }
+            mainHandler.postDelayed(this, 3_000L)
         }
     }
 
@@ -230,6 +243,9 @@ class MainActivity : AppCompatActivity() {
                                 onOpenPcFiles = { startActivity(Intent(this@MainActivity, PcFilesActivity::class.java)) },
                                 onOpenClipboardHistory = { startActivity(Intent(this@MainActivity, ClipboardHistoryActivity::class.java)) },
                                 onOpenFocusMixer = { startActivity(Intent(this@MainActivity, FocusMixerActivity::class.java)) },
+                                onOpenNotes = { startActivity(Intent(this@MainActivity, NotesActivity::class.java)) },
+                                onFocusToggleTimer = { sendQuickFocusAction(JSONObject().put("action", "toggle_timer")) },
+                                onFocusToggleDnd = { sendQuickFocusAction(JSONObject().put("action", "toggle_dnd")) },
                                 onScanDocument = {
                                     startActivity(Intent(this@MainActivity, ContinuityCameraActivity::class.java).putExtra("scan_doc", true))
                                 },
@@ -254,6 +270,7 @@ class MainActivity : AppCompatActivity() {
                                 onRefresh = {
                                     uiState.update { it.copy(isRefreshing = true) }
                                     refreshRemoteStatus()
+                                    refreshSystemStats()
                                     refreshAppVolumes()
                                     refreshAudioOutputs()
                                 },
@@ -287,6 +304,9 @@ class MainActivity : AppCompatActivity() {
                                 onAppVolumeCommit = ::commitAppVolume,
                                 onAppToggleMute = ::toggleAppMute,
                                 onPowerAction = { act -> sendRemote(act) },
+                                onScheduleShutdownTimer = ::schedulePcShutdownTimer,
+                                onCancelShutdownTimer = ::cancelPcShutdownTimer,
+                                onOpenNotes = { startActivity(Intent(this@MainActivity, NotesActivity::class.java)) },
                                 onQuickScreenshot = ::captureAndPreviewPcScreenshot,
                             )
 
@@ -391,18 +411,24 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        val filter = IntentFilter(MyNotchReceiverService.ACTION_BROADCAST_STATE)
+        val filter = IntentFilter().apply {
+            addAction(MyNotchReceiverService.ACTION_BROADCAST_STATE)
+            addAction(MyNotchReceiverService.ACTION_FOCUS_SYNCED)
+        }
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         refreshStateFromPrefs()
         pingNow(silent = true)
         refreshRemoteStatus()
         if (activeTabFlow.value == 1) {
+            refreshSystemStats()
             refreshAppVolumes()
             refreshAudioOutputs()
         }
         registerMainNetworkWatcher()
         mainHandler.removeCallbacks(heartbeatRunnable)
         mainHandler.postDelayed(heartbeatRunnable, 30_000L)
+        mainHandler.removeCallbacks(statsPollRunnable)
+        mainHandler.postDelayed(statsPollRunnable, 3_000L)
     }
 
     override fun onResume() {
@@ -425,6 +451,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         mainHandler.removeCallbacks(heartbeatRunnable)
+        mainHandler.removeCallbacks(statsPollRunnable)
         unregisterMainNetworkWatcher()
         runCatching { unregisterReceiver(stateReceiver) }
         super.onStop()
@@ -450,6 +477,7 @@ class MainActivity : AppCompatActivity() {
         activeTabFlow.value = idx
         if (idx == 1) {
             refreshRemoteStatus()
+            refreshSystemStats()
             refreshAppVolumes()
             refreshAudioOutputs()
         } else if (idx == 2) {
@@ -477,10 +505,14 @@ class MainActivity : AppCompatActivity() {
             }
             PcAudioStreamPlayer.stop()
             CryptoHelper.clearReplayCache()
+            MyNotchReceiverService.latestFocusStatus = null
             lastArtKey = ""
             uiState.update {
                 it.copy(
                     remoteStatus = null,
+                    focusStatus = null,
+                    systemStats = null,
+                    shutdownTargetEpochMs = null,
                     albumArt = null,
                     pcAudioStreaming = false,
                     appVolumes = emptyList(),
@@ -506,6 +538,7 @@ class MainActivity : AppCompatActivity() {
                 encV2Active = HybridClient.lastResponseUsedV2,
                 isCellularOnly = NetworkHelper.isCellularOnly(this),
                 pcAudioStreaming = PcAudioStreamPlayer.isStreaming(),
+                focusStatus = MyNotchReceiverService.latestFocusStatus ?: cur.focusStatus,
                 recentTransfers = Prefs.getHistory(this),
                 permissions = PermissionsHealthState(
                     accessibilityOk = ClipboardSyncAccessibilityService.isServiceEnabled(this),
@@ -610,6 +643,8 @@ class MainActivity : AppCompatActivity() {
                             wakeInProgress = false,
                             wakeStatusMsg = null,
                             remoteStatus = finalSt,
+                            focusStatus = finalSt.focus ?: MyNotchReceiverService.latestFocusStatus ?: it.focusStatus,
+                            shutdownTargetEpochMs = finalSt.shutdownTargetEpochMs,
                             selectedSessionId = selId,
                             encV2Active = HybridClient.lastResponseUsedV2,
                             routeLabel = "Connected · ${finalSt.routeLabel}",
@@ -881,6 +916,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshSystemStats() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.fetchSystemStats(this, cfg) }
+                .onSuccess { stats ->
+                    mainHandler.post { uiState.update { it.copy(systemStats = stats) } }
+                }
+        }
+    }
+
+    private fun sendQuickFocusAction(payload: JSONObject) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching {
+                HybridClient.sendFocusAction(cfg, payload) ?: HybridClient.fetchFocusStatus(this, cfg)
+            }.onSuccess { updated ->
+                mainHandler.post { uiState.update { it.copy(focusStatus = updated) } }
+            }.onFailure { err ->
+                mainHandler.post { toast("Focus sync failed: ${err.message}") }
+            }
+        }
+    }
+
+    private fun schedulePcShutdownTimer(minutes: Int) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.scheduleShutdownTimer(this, cfg, minutes) }
+                .onSuccess { (targetEpochMs, _) ->
+                    mainHandler.post {
+                        uiState.update { it.copy(shutdownTargetEpochMs = targetEpochMs) }
+                        toast("PC shutdown scheduled in ${minutes}m ✓")
+                    }
+                }
+                .onFailure { err ->
+                    mainHandler.post { toast("Shutdown timer failed: ${err.message}") }
+                }
+        }
+    }
+
+    private fun cancelPcShutdownTimer() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.cancelShutdownTimer(this, cfg) }
+                .onSuccess {
+                    mainHandler.post {
+                        uiState.update { it.copy(shutdownTargetEpochMs = null) }
+                        toast("Shutdown timer cancelled ✓")
+                    }
+                }
+                .onFailure { err ->
+                    mainHandler.post { toast("Cancel failed: ${err.message}") }
+                }
+        }
+    }
+
     private fun triggerWakeOnLan() {
         val cfg = Prefs.getPairedPc(this) ?: return
         if (cfg.pcMac.isBlank()) {
@@ -1086,12 +1176,16 @@ class MainActivity : AppCompatActivity() {
         PcAudioStreamPlayer.stop()
         Prefs.clearPairedPc(this)
         MyNotchReceiverService.stopForUnpair(this)
+        MyNotchReceiverService.latestFocusStatus = null
         lastArtKey = ""
         uiState.update {
             it.copy(
                 pairedPc = null,
                 isOnline = false,
                 remoteStatus = null,
+                focusStatus = null,
+                systemStats = null,
+                shutdownTargetEpochMs = null,
                 albumArt = null,
                 pcAudioStreaming = false,
                 appVolumes = emptyList(),

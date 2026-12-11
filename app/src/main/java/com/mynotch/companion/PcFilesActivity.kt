@@ -62,12 +62,17 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -77,10 +82,14 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -114,9 +123,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensConfirmSheet
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.NensShimmerBox
 import com.mynotch.companion.ui.theme.NensColors
@@ -247,6 +258,10 @@ class PcFilesActivity : AppCompatActivity() {
                     onSortChange = { s -> stateFlow.update { it.copy(sortMode = s) } },
                     onEntryClick = ::handleEntryClick,
                     onDirectDownload = ::downloadEntryToDevice,
+                    onCreateFolder = ::createFolderOnPc,
+                    onOpenOnPc = ::openEntryOnPc,
+                    onRenameEntry = ::renameEntryOnPc,
+                    onDeleteEntry = ::deleteEntryOnPc,
                     loadThumb = ::loadFileThumbSuspend,
                     onRetryPreview = ::retryActivePreview,
                     onPreviewDownload = ::downloadActivePreview,
@@ -315,6 +330,86 @@ class PcFilesActivity : AppCompatActivity() {
             return
         }
         openQuickPreview(stateFlow.value.root, entry)
+    }
+
+    private fun createFolderOnPc(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isEmpty()) return
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val root = stateFlow.value.root
+        val curPath = stateFlow.value.currentPath
+        ioExec.execute {
+            runCatching {
+                HybridClient.createPcFolder(this, cfg, root, curPath, clean)
+            }.onSuccess {
+                mainHandler.post {
+                    Toast.makeText(this, "Created folder '$clean' ✓", Toast.LENGTH_SHORT).show()
+                    loadDirectory()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    Toast.makeText(this, "Create folder failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun openEntryOnPc(entry: PcFileEntry) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val root = stateFlow.value.root
+        ioExec.execute {
+            runCatching {
+                HybridClient.openPcFileOnPc(this, cfg, root, entry.relPath)
+            }.onSuccess {
+                mainHandler.post {
+                    Toast.makeText(this, "Opened ${entry.name} on ${cfg.pcName} ✓", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    Toast.makeText(this, "Open on PC failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun renameEntryOnPc(entry: PcFileEntry, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty() || clean == entry.name) return
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val root = stateFlow.value.root
+        ioExec.execute {
+            runCatching {
+                HybridClient.renamePcFile(this, cfg, root, entry.relPath, clean)
+            }.onSuccess {
+                mainHandler.post {
+                    Toast.makeText(this, "Renamed to '$clean' ✓", Toast.LENGTH_SHORT).show()
+                    loadDirectory()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    Toast.makeText(this, "Rename failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun deleteEntryOnPc(entry: PcFileEntry) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val root = stateFlow.value.root
+        ioExec.execute {
+            runCatching {
+                HybridClient.deletePcFile(this, cfg, root, entry.relPath)
+            }.onSuccess {
+                mainHandler.post {
+                    Toast.makeText(this, "Moved '${entry.name}' to Recycle Bin ✓", Toast.LENGTH_SHORT).show()
+                    loadDirectory()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    Toast.makeText(this, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun openQuickPreview(root: String, entry: PcFileEntry) {
@@ -661,6 +756,10 @@ private fun PcFilesComposeScreen(
     onSortChange: (String) -> Unit,
     onEntryClick: (PcFileEntry) -> Unit,
     onDirectDownload: (PcFileEntry) -> Unit,
+    onCreateFolder: (String) -> Unit,
+    onOpenOnPc: (PcFileEntry) -> Unit,
+    onRenameEntry: (PcFileEntry, String) -> Unit,
+    onDeleteEntry: (PcFileEntry) -> Unit,
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
     onRetryPreview: () -> Unit,
     onPreviewDownload: () -> Unit,
@@ -687,6 +786,10 @@ private fun PcFilesComposeScreen(
     BackHandler(enabled = state.preview != null) {
         onDismissPreview()
     }
+
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<PcFileEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<PcFileEntry?>(null) }
 
     Box(
         modifier = Modifier
@@ -756,6 +859,20 @@ private fun PcFilesComposeScreen(
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = NensColors.CardSurfaceHi,
+                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                    ) {
+                        IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = "New Folder",
+                                tint = NensColors.AccentEmerald,
+                                modifier = Modifier.size(19.dp),
+                            )
                         }
                     }
                     Surface(
@@ -886,6 +1003,9 @@ private fun PcFilesComposeScreen(
                                 loadThumb = loadThumb,
                                 onClick = { onEntryClick(entry) },
                                 onDownloadClick = { onDirectDownload(entry) },
+                                onOpenOnPc = { onOpenOnPc(entry) },
+                                onRename = { renameTarget = entry },
+                                onDelete = { deleteTarget = entry },
                             )
                         }
                     }
@@ -918,6 +1038,128 @@ private fun PcFilesComposeScreen(
                 )
             }
         }
+
+        if (showNewFolderDialog) {
+            PcFileNameInputDialog(
+                title = "New Folder",
+                subtitle = "Create inside /${if (state.root == "desktop") "Desktop" else "Downloads"}${if (state.currentPath.isNotBlank()) "/${state.currentPath}" else ""}",
+                initialValue = "",
+                placeholder = "Folder name",
+                confirmLabel = "Create",
+                onConfirm = { name ->
+                    showNewFolderDialog = false
+                    onCreateFolder(name)
+                },
+                onDismiss = { showNewFolderDialog = false },
+            )
+        }
+
+        renameTarget?.let { target ->
+            PcFileNameInputDialog(
+                title = "Rename",
+                subtitle = target.name,
+                initialValue = target.name,
+                placeholder = "New name",
+                confirmLabel = "Rename",
+                onConfirm = { newName ->
+                    renameTarget = null
+                    onRenameEntry(target, newName)
+                },
+                onDismiss = { renameTarget = null },
+            )
+        }
+
+        deleteTarget?.let { target ->
+            NensConfirmSheet(
+                title = "Move to Recycle Bin",
+                message = "Move '${target.name}' to the Windows Recycle Bin on ${state.pcName}?",
+                confirmLabel = "Delete",
+                destructive = true,
+                onConfirm = { onDeleteEntry(target) },
+                onDismiss = { deleteTarget = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PcFileNameInputDialog(
+    title: String,
+    subtitle: String,
+    initialValue: String,
+    placeholder: String,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initialValue) { mutableStateOf(initialValue) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = NensColors.CardSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = NensColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = subtitle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    placeholder = { Text(placeholder, color = NensColors.TextMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = NensColors.AccentCyan,
+                        unfocusedBorderColor = NensColors.HairlineStrong,
+                        focusedTextColor = NensColors.TextPrimary,
+                        unfocusedTextColor = NensColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.CardSurfaceHi,
+                            contentColor = NensColors.TextPrimary,
+                        ),
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { onConfirm(text.trim()) },
+                        enabled = text.isNotBlank(),
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.AccentCyan,
+                            contentColor = NensColors.OledBlack,
+                        ),
+                    ) {
+                        Text(confirmLabel, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -928,9 +1170,13 @@ private fun PcFileRowCard(
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    onOpenOnPc: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     var thumb by remember(root, entry.relPath, entry.modifiedSec) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(root, entry.relPath, entry.modifiedSec) { mutableStateOf(!entry.isDir) }
+    var menuExpanded by remember { mutableStateOf(false) }
     val kind = remember(entry.ext) { classifyPreviewKind(entry.ext) }
 
     LaunchedEffect(root, entry.relPath, entry.modifiedSec) {
@@ -1040,21 +1286,96 @@ private fun PcFileRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!entry.isDir) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NensColors.CardSurfaceHi,
-                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                ) {
-                    IconButton(
-                        onClick = onDownloadClick,
-                        modifier = Modifier.size(38.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!entry.isDir) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = NensColors.CardSurfaceHi,
+                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Download ${entry.name}",
-                            tint = NensColors.AccentCyan,
-                            modifier = Modifier.size(18.dp),
+                        IconButton(
+                            onClick = onDownloadClick,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Download ${entry.name}",
+                                tint = NensColors.AccentCyan,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = NensColors.CardSurfaceHi,
+                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                    ) {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More actions for ${entry.name}",
+                                tint = NensColors.TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = NensColors.CardSurfaceHi,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Open on PC", color = NensColors.TextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenOnPc()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename", color = NensColors.TextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    tint = NensColors.TextPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete to Recycle Bin", color = NensColors.AccentRose) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentRose,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            },
                         )
                     }
                 }

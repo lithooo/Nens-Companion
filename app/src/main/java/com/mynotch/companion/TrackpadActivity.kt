@@ -53,10 +53,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.KeyboardReturn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -819,13 +819,6 @@ private fun TrackpadFullScreen(
                                     onClick = { HapticHelper.tap(view); onToggleDirectTouch() },
                                 )
                                 NensPillChip(
-                                    label = "⌨ Keys",
-                                    selected = kbBarExpanded,
-                                    accent = NensColors.AccentCyan,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = { HapticHelper.tap(view); onToggleKeyboardBar(true) },
-                                )
-                                NensPillChip(
                                     label = "1x Zoom",
                                     selected = false,
                                     accent = NensColors.TextSecondary,
@@ -878,16 +871,6 @@ private fun TrackpadFullScreen(
                                     maxLines = 1,
                                 )
                             }
-                            NensPillChip(
-                                label = "⌨ Bar",
-                                selected = kbBarExpanded,
-                                accent = NensColors.AccentCyan,
-                                onClick = {
-                                    HapticHelper.tap(view)
-                                    onToggleKeyboardBar(true)
-                                },
-                            )
-                            Spacer(Modifier.width(6.dp))
                             NensPillChip(
                                 label = "Close",
                                 selected = false,
@@ -1094,28 +1077,28 @@ private fun TrackpadSurfaceHost(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Surface(
-                color = NensColors.CardSurface.copy(alpha = 0.88f),
+                color = NensColors.CardSurface.copy(alpha = 0.92f),
                 shape = CircleShape,
                 onClick = {
                     HapticHelper.tap(view)
                     onToggleKeyboardBar(false)
                 },
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(46.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (kbBarExpanded) Icons.Rounded.Close else Icons.Rounded.Keyboard,
                         contentDescription = "Toggle Keyboard Bar",
                         tint = NensColors.AccentCyan,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }
 
             AnimatedVisibility(
                 visible = kbBarExpanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
             ) {
                 NensCard(
                     containerColor = NensColors.CardSurface.copy(alpha = 0.94f),
@@ -1162,10 +1145,10 @@ private fun TrackpadSurfaceHost(
                                     .focusRequester(focusRequester),
                             )
                             IconButton(onClick = { onSendKey("backspace") }) {
-                                Icon(Icons.Rounded.Backspace, contentDescription = "Backspace", tint = NensColors.TextPrimary)
+                                Icon(Icons.AutoMirrored.Rounded.Backspace, contentDescription = "Backspace", tint = NensColors.TextPrimary)
                             }
                             IconButton(onClick = { onSendKey("enter"); textBuf = "" }) {
-                                Icon(Icons.Rounded.KeyboardReturn, contentDescription = "Enter", tint = NensColors.AccentCyan)
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardReturn, contentDescription = "Enter", tint = NensColors.AccentCyan)
                             }
                         }
 

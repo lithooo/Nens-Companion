@@ -53,6 +53,8 @@ object Prefs {
     private const val KEY_LAST_GOOD_ROUTE = "last_good_route_key"
     private const val KEY_LAST_GOOD_ROUTE_TS = "last_good_route_ts_ms"
     private const val KEY_LAST_ROUTE_DIAG = "last_route_diagnostic"
+    private const val KEY_NOTES_CACHE_PREFIX = "notes_cache_v1_"
+    private const val KEY_NOTES_DIRTY_PREFIX = "notes_dirty_v1_"
 
     private fun serializePc(cfg: PairedPcConfig): JSONObject {
         val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
@@ -507,5 +509,147 @@ object Prefs {
             .edit()
             .putString(KEY_APP_LANGUAGE, norm)
             .apply()
+    }
+
+    private fun notesScopeSuffix(pcToken: String): String =
+        pcToken.trim().take(16).ifBlank { "default" }
+
+    fun getCachedNotes(ctx: Context, pcToken: String): RemoteNotesSnapshot {
+        val sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val raw = sp.getString(KEY_NOTES_CACHE_PREFIX + notesScopeSuffix(pcToken), null)
+            ?: return RemoteNotesSnapshot()
+        return runCatching {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("items") ?: JSONArray()
+            val items = ArrayList<RemoteNoteItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val id = it.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                items.add(
+                    RemoteNoteItem(
+                        id = id,
+                        text = it.optString("text", ""),
+                        checked = it.optBoolean("checked", false),
+                        updatedAtMs = it.optLong("updated_at", 0L),
+                        deleted = it.optBoolean("deleted", false),
+                    )
+                )
+            }
+            val delArr = o.optJSONArray("deleted_ids") ?: JSONArray()
+            val delIds = ArrayList<String>(delArr.length())
+            for (i in 0 until delArr.length()) {
+                val id = delArr.optString(i, "").trim()
+                if (id.isNotEmpty()) delIds.add(id)
+            }
+            RemoteNotesSnapshot(
+                quickNote = o.optString("quick_note", ""),
+                quickNoteUpdatedAtMs = o.optLong("quick_note_updated_at", 0L),
+                items = items,
+                deletedIds = delIds,
+                updatedAtMs = o.optLong("updated_at", 0L),
+            )
+        }.getOrDefault(RemoteNotesSnapshot())
+    }
+
+    fun isNotesDirty(ctx: Context, pcToken: String): Boolean =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NOTES_DIRTY_PREFIX + notesScopeSuffix(pcToken), false)
+
+    fun saveCachedNotes(
+        ctx: Context,
+        pcToken: String,
+        snapshot: RemoteNotesSnapshot,
+        dirty: Boolean,
+    ) {
+        val suffix = notesScopeSuffix(pcToken)
+        val itemsArr = JSONArray()
+        // Cap tombstones at 100 most recent while keeping all active items
+        val active = snapshot.items.filter { !it.deleted }
+        val tombstones = snapshot.items.filter { it.deleted }
+            .sortedByDescending { it.updatedAtMs }
+            .take(100)
+        (active + tombstones).forEach { it ->
+            itemsArr.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("text", it.text)
+                    .put("checked", it.checked)
+                    .put("updated_at", it.updatedAtMs)
+                    .put("deleted", it.deleted)
+            )
+        }
+        val allDeletedIds = LinkedHashSet<String>(snapshot.deletedIds)
+        tombstones.forEach { allDeletedIds.add(it.id) }
+        val delArr = JSONArray()
+        allDeletedIds.take(120).forEach { delArr.put(it) }
+
+        val obj = JSONObject()
+            .put("quick_note", snapshot.quickNote)
+            .put("quick_note_updated_at", snapshot.quickNoteUpdatedAtMs)
+            .put("items", itemsArr)
+            .put("deleted_ids", delArr)
+            .put("updated_at", snapshot.updatedAtMs)
+
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_NOTES_CACHE_PREFIX + suffix, obj.toString())
+            .putBoolean(KEY_NOTES_DIRTY_PREFIX + suffix, dirty)
+            .apply()
+    }
+
+    fun mergeNotesLww(
+        local: RemoteNotesSnapshot,
+        remote: RemoteNotesSnapshot,
+    ): RemoteNotesSnapshot {
+        val useRemoteNote = remote.quickNoteUpdatedAtMs > local.quickNoteUpdatedAtMs ||
+            (remote.quickNoteUpdatedAtMs == local.quickNoteUpdatedAtMs && remote.quickNote.isNotEmpty() && local.quickNote.isEmpty())
+        val mergedNote = if (useRemoteNote) remote.quickNote else local.quickNote
+        val mergedNoteTs = maxOf(local.quickNoteUpdatedAtMs, remote.quickNoteUpdatedAtMs)
+
+        val map = LinkedHashMap<String, RemoteNoteItem>()
+        for (it in local.items) {
+            map[it.id] = it
+        }
+        for (delId in local.deletedIds) {
+            val cur = map[delId]
+            if (cur == null) {
+                map[delId] = RemoteNoteItem(delId, "", false, local.updatedAtMs, deleted = true)
+            } else if (!cur.deleted && cur.updatedAtMs <= local.updatedAtMs) {
+                map[delId] = cur.copy(deleted = true, updatedAtMs = local.updatedAtMs)
+            }
+        }
+        for (it in remote.items) {
+            val existing = map[it.id]
+            if (existing == null || it.updatedAtMs > existing.updatedAtMs) {
+                map[it.id] = it
+            } else if (it.updatedAtMs == existing.updatedAtMs && it.deleted && !existing.deleted) {
+                map[it.id] = it
+            }
+        }
+        for (delId in remote.deletedIds) {
+            val existing = map[delId]
+            if (existing == null) {
+                map[delId] = RemoteNoteItem(delId, "", false, remote.updatedAtMs, deleted = true)
+            } else if (!existing.deleted && remote.updatedAtMs >= existing.updatedAtMs) {
+                map[delId] = existing.copy(deleted = true, updatedAtMs = remote.updatedAtMs)
+            }
+        }
+
+        val mergedItems = map.values.toList()
+        val mergedDeletedIds = mergedItems.filter { it.deleted }.map { it.id }.distinct()
+        val maxTs = maxOf(
+            local.updatedAtMs,
+            remote.updatedAtMs,
+            mergedNoteTs,
+            mergedItems.maxOfOrNull { it.updatedAtMs } ?: 0L,
+        )
+        return RemoteNotesSnapshot(
+            quickNote = mergedNote,
+            quickNoteUpdatedAtMs = mergedNoteTs,
+            items = mergedItems,
+            deletedIds = mergedDeletedIds,
+            updatedAtMs = maxTs,
+        )
     }
 }

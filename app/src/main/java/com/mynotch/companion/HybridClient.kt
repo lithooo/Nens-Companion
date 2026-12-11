@@ -88,6 +88,35 @@ data class RemotePcStatus(
     val focusDnd: Boolean = false,
     val brightnessPct: Int? = null,
     val pcMac: String = "",
+    val focus: RemoteFocusStatus? = null,
+    val shutdownTargetEpochMs: Long? = null,
+)
+
+data class RemoteNoteItem(
+    val id: String,
+    val text: String,
+    val checked: Boolean,
+    val updatedAtMs: Long,
+    val deleted: Boolean = false,
+)
+
+data class RemoteNotesSnapshot(
+    val quickNote: String = "",
+    val quickNoteUpdatedAtMs: Long = 0L,
+    val items: List<RemoteNoteItem> = emptyList(),
+    val deletedIds: List<String> = emptyList(),
+    val updatedAtMs: Long = 0L,
+)
+
+data class SystemStatsSnapshot(
+    val cpuPct: Float = 0f,
+    val gpuPct: Float = 0f,
+    val ramUsedGb: Float = 0f,
+    val ramTotalGb: Float = 0f,
+    val ramPct: Float = 0f,
+    val cpuTempC: Float? = null,
+    val gpuTempC: Float? = null,
+    val sampledAtMs: Long = 0L,
 )
 
 data class PcFileEntry(
@@ -166,6 +195,11 @@ data class RemoteFocusStatus(
     val totalSecs: Int,
     val channels: List<FocusSoundChannel>,
     val mixes: List<FocusMixPreset>,
+    val paused: Boolean = false,
+    val mode: String = "pomodoro",
+    val preset: String = "",
+    val presetLabel: String = "",
+    val updatedAtMs: Long = 0L,
 )
 
 data class ChunkResumeState(
@@ -1490,7 +1524,12 @@ object HybridClient {
             ctx = ctx,
             encryptPayload = true,
         )
-        if (status != 200) {
+        if (status !in 200..299) {
+            val txt = runCatching { bytes.toString(Charsets.UTF_8) }.getOrDefault("")
+            val msg = runCatching { JSONObject(txt).optString("error", "") }.getOrDefault("").trim()
+            if (msg.isNotEmpty()) {
+                error(msg)
+            }
             error("PC HTTP $status on $pathAndQuery")
         }
         return bytes.toString(Charsets.UTF_8) to route
@@ -1817,10 +1856,17 @@ object HybridClient {
                 )
             }
         }
-        val focusDnd = o.optBoolean("focus_dnd", false)
+        val focusObj = o.optJSONObject("focus")?.let(::parseFocusSnapshot)
+        val focusDnd = focusObj?.deepFocus ?: o.optBoolean("focus_dnd", false)
         MyNotchReceiverService.pcFocusDndActive = focusDnd
+        if (focusObj != null) {
+            MyNotchReceiverService.updateLatestFocusStatus(focusObj)
+        }
         val brightnessPct = if (o.has("brightness_pct") && !o.isNull("brightness_pct")) {
             o.optInt("brightness_pct", -1).takeIf { it in 0..100 }
+        } else null
+        val shutdownTargetEpochMs = if (o.has("shutdown_target_epoch_ms") && !o.isNull("shutdown_target_epoch_ms")) {
+            o.optLong("shutdown_target_epoch_ms", 0L).takeIf { it > 0L }
         } else null
         return RemotePcStatus(
             pcName = pcName,
@@ -1841,6 +1887,8 @@ object HybridClient {
             focusDnd = focusDnd,
             brightnessPct = brightnessPct,
             pcMac = pcMac,
+            focus = focusObj,
+            shutdownTargetEpochMs = shutdownTargetEpochMs,
         )
     }
 
@@ -1880,6 +1928,86 @@ object HybridClient {
             )
         }
         return out to route
+    }
+
+    fun createPcFolder(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPath: String,
+        name: String,
+    ): String {
+        val body = JSONObject()
+            .put("root", root)
+            .put("path", relPath)
+            .put("name", name)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/files/mkdir", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed creating folder"))
+        }
+        return route
+    }
+
+    fun renamePcFile(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPath: String,
+        newName: String,
+    ): String {
+        val body = JSONObject()
+            .put("root", root)
+            .put("path", relPath)
+            .put("new_name", newName)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/files/rename", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed renaming item"))
+        }
+        return route
+    }
+
+    fun deletePcFile(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPath: String,
+    ): String {
+        val body = JSONObject()
+            .put("root", root)
+            .put("path", relPath)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/files/delete", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed moving item to Recycle Bin"))
+        }
+        return route
+    }
+
+    fun openPcFileOnPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPath: String,
+    ): String {
+        val body = JSONObject()
+            .put("root", root)
+            .put("path", relPath)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/files/open", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed opening item on PC"))
+        }
+        return route
     }
 
     fun downloadPcFileToDownloads(
@@ -2517,10 +2645,7 @@ object HybridClient {
         return r.optString("active_id", id)
     }
 
-    fun fetchFocusStatus(ctx: Context, cfg: PairedPcConfig): RemoteFocusStatus {
-        val (respBody, _) = sendHttpRequest(cfg, "GET", "/remote/focus/status", "application/json", ByteArray(0), ctx = ctx)
-        val root = JSONObject(respBody)
-        val f = root.optJSONObject("focus") ?: JSONObject()
+    fun parseFocusSnapshot(f: JSONObject): RemoteFocusStatus {
         val chArr = f.optJSONArray("channels") ?: JSONArray()
         val channels = ArrayList<FocusSoundChannel>(chArr.length())
         for (i in 0 until chArr.length()) {
@@ -2541,27 +2666,174 @@ object HybridClient {
             val name = m.optString("name", "").trim()
             if (name.isNotEmpty()) mixes.add(FocusMixPreset(name))
         }
+        val timerRunning = f.optBoolean("timer_running", false)
+        val paused = if (f.has("paused")) f.optBoolean("paused", !timerRunning) else !timerRunning
         return RemoteFocusStatus(
             playing = f.optBoolean("playing", false),
             masterVolumePct = f.optInt("master_volume_pct", 65).coerceIn(0, 100),
             deepFocus = f.optBoolean("deep_focus", false),
-            timerRunning = f.optBoolean("timer_running", false),
+            timerRunning = timerRunning,
             isBreak = f.optBoolean("is_break", false),
             remainingSecs = f.optInt("remaining_secs", 1500).coerceAtLeast(0),
             totalSecs = f.optInt("total_secs", 1500).coerceAtLeast(1),
             channels = channels,
             mixes = mixes,
+            paused = paused,
+            mode = f.optString("mode", "pomodoro").ifBlank { "pomodoro" },
+            preset = f.optString("preset", ""),
+            presetLabel = f.optString("preset_label", ""),
+            updatedAtMs = f.optLong("updated_at_ms", 0L),
         )
     }
 
-    fun sendFocusAction(cfg: PairedPcConfig, payload: JSONObject) {
-        sendHttpRequest(
+    fun fetchFocusStatus(ctx: Context, cfg: PairedPcConfig): RemoteFocusStatus {
+        val (respBody, _) = sendHttpRequest(cfg, "GET", "/remote/focus/status", "application/json", ByteArray(0), ctx = ctx)
+        val root = JSONObject(respBody)
+        val f = root.optJSONObject("focus") ?: JSONObject()
+        val parsed = parseFocusSnapshot(f)
+        MyNotchReceiverService.pcFocusDndActive = parsed.deepFocus
+        MyNotchReceiverService.updateLatestFocusStatus(parsed)
+        return parsed
+    }
+
+    fun sendFocusAction(cfg: PairedPcConfig, payload: JSONObject): RemoteFocusStatus? {
+        val (respBody, _) = sendHttpRequest(
             cfg,
             "POST",
             "/remote/focus/action",
             "application/json",
             payload.toString().toByteArray(Charsets.UTF_8),
         )
+        val root = runCatching { JSONObject(respBody) }.getOrNull() ?: return null
+        val focus = root.optJSONObject("focus")?.let(::parseFocusSnapshot) ?: return null
+        MyNotchReceiverService.pcFocusDndActive = focus.deepFocus
+        MyNotchReceiverService.updateLatestFocusStatus(focus)
+        return focus
+    }
+
+    private fun parseNotesSnapshot(o: JSONObject): RemoteNotesSnapshot {
+        val arr = o.optJSONArray("items") ?: JSONArray()
+        val items = ArrayList<RemoteNoteItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val it = arr.optJSONObject(i) ?: continue
+            val id = it.optString("id", "").trim()
+            if (id.isEmpty()) continue
+            items.add(
+                RemoteNoteItem(
+                    id = id,
+                    text = it.optString("text", ""),
+                    checked = it.optBoolean("checked", false),
+                    updatedAtMs = it.optLong("updated_at", 0L),
+                    deleted = it.optBoolean("deleted", false),
+                )
+            )
+        }
+        val delArr = o.optJSONArray("deleted_ids") ?: JSONArray()
+        val deletedIds = ArrayList<String>(delArr.length())
+        for (i in 0 until delArr.length()) {
+            val id = delArr.optString(i, "").trim()
+            if (id.isNotEmpty()) deletedIds.add(id)
+        }
+        return RemoteNotesSnapshot(
+            quickNote = o.optString("quick_note", ""),
+            quickNoteUpdatedAtMs = o.optLong("quick_note_updated_at", 0L),
+            items = items,
+            deletedIds = deletedIds,
+            updatedAtMs = o.optLong("updated_at", 0L),
+        )
+    }
+
+    fun fetchNotes(ctx: Context, cfg: PairedPcConfig): Pair<RemoteNotesSnapshot, String> {
+        val (respBody, route) = sendHttpRequest(cfg, "GET", "/remote/notes", "application/json", ByteArray(0), ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed loading notes"))
+        }
+        return parseNotesSnapshot(o) to route
+    }
+
+    fun syncNotes(ctx: Context, cfg: PairedPcConfig, local: RemoteNotesSnapshot): Pair<RemoteNotesSnapshot, String> {
+        val itemsArr = JSONArray()
+        local.items.forEach { item ->
+            itemsArr.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("text", item.text)
+                    .put("checked", item.checked)
+                    .put("updated_at", item.updatedAtMs)
+                    .put("deleted", item.deleted)
+            )
+        }
+        val delArr = JSONArray()
+        local.deletedIds.forEach { delArr.put(it) }
+        val payload = JSONObject()
+            .put("quick_note", local.quickNote)
+            .put("quick_note_updated_at", local.quickNoteUpdatedAtMs)
+            .put("items", itemsArr)
+            .put("deleted_ids", delArr)
+            .put("updated_at", local.updatedAtMs)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/notes", "application/json", payload, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed syncing notes"))
+        }
+        return parseNotesSnapshot(o) to route
+    }
+
+    fun fetchSystemStats(ctx: Context, cfg: PairedPcConfig): SystemStatsSnapshot {
+        val (respBody, _) = sendHttpRequest(cfg, "GET", "/remote/system-stats", "application/json", ByteArray(0), ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "System stats unavailable"))
+        }
+        val cpuTemp = if (o.has("cpu_temp_c") && !o.isNull("cpu_temp_c")) {
+            o.optDouble("cpu_temp_c", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+        } else null
+        val gpuTemp = if (o.has("gpu_temp_c") && !o.isNull("gpu_temp_c")) {
+            o.optDouble("gpu_temp_c", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+        } else null
+        return SystemStatsSnapshot(
+            cpuPct = o.optDouble("cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+            gpuPct = o.optDouble("gpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+            ramUsedGb = o.optDouble("ram_used_gb", 0.0).toFloat().coerceAtLeast(0f),
+            ramTotalGb = o.optDouble("ram_total_gb", 0.0).toFloat().coerceAtLeast(0f),
+            ramPct = o.optDouble("ram_pct", 0.0).toFloat().coerceIn(0f, 100f),
+            cpuTempC = cpuTemp,
+            gpuTempC = gpuTemp,
+            sampledAtMs = o.optLong("sampled_at_ms", System.currentTimeMillis()),
+        )
+    }
+
+    fun scheduleShutdownTimer(ctx: Context, cfg: PairedPcConfig, minutes: Int): Pair<Long?, String> {
+        val clamped = minutes.coerceIn(1, 480)
+        val body = JSONObject()
+            .put("minutes", clamped)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/power/shutdown-timer", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed scheduling shutdown timer"))
+        }
+        val targetMs = if (o.has("shutdown_target_epoch_ms") && !o.isNull("shutdown_target_epoch_ms")) {
+            o.optLong("shutdown_target_epoch_ms", 0L).takeIf { it > 0L }
+        } else null
+        return targetMs to route
+    }
+
+    fun cancelShutdownTimer(ctx: Context, cfg: PairedPcConfig): String {
+        val body = JSONObject()
+            .put("cancel", true)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/power/shutdown-timer", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed cancelling shutdown timer"))
+        }
+        return route
     }
 
     fun fetchPcClipboardHistory(ctx: Context, cfg: PairedPcConfig): List<RemoteClipboardItem> {

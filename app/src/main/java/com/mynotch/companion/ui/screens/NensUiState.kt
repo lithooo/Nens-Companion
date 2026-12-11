@@ -7,7 +7,9 @@ import com.mynotch.companion.LocalIps
 import com.mynotch.companion.MonitorInfo
 import com.mynotch.companion.PairedPcConfig
 import com.mynotch.companion.QueuedTransferItem
+import com.mynotch.companion.RemoteFocusStatus
 import com.mynotch.companion.RemotePcStatus
+import com.mynotch.companion.SystemStatsSnapshot
 import com.mynotch.companion.TransferRecord
 
 data class PermissionsHealthState(
@@ -53,6 +55,9 @@ data class NensUiState(
     val isOnline: Boolean = false,
     val isRefreshing: Boolean = false,
     val remoteStatus: RemotePcStatus? = null,
+    val focusStatus: RemoteFocusStatus? = null,
+    val systemStats: SystemStatsSnapshot? = null,
+    val shutdownTargetEpochMs: Long? = null,
     val selectedSessionId: String = "",
     val albumArt: Bitmap? = null,
     val pcAudioStreaming: Boolean = false,

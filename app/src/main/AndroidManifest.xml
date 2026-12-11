@@ -91,6 +91,12 @@
             android:theme="@style/Theme.MyNotch" />
 
         <activity
+            android:name=".NotesActivity"
+            android:exported="false"
+            android:theme="@style/Theme.MyNotch"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".WirelessWebcamActivity"
             android:exported="false"
             android:theme="@style/Theme.MyNotch" />

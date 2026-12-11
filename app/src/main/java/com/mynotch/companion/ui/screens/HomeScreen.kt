@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Mic
@@ -59,6 +60,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,6 +90,7 @@ import com.mynotch.companion.ui.components.NensShimmerBox
 import com.mynotch.companion.ui.components.NensStatusPill
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.TabularStyle
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -105,6 +108,9 @@ fun HomeScreen(
     onOpenPcFiles: () -> Unit,
     onOpenClipboardHistory: () -> Unit,
     onOpenFocusMixer: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onFocusToggleTimer: () -> Unit,
+    onFocusToggleDnd: () -> Unit,
     onScanDocument: () -> Unit,
     onOpenWebcam: () -> Unit,
     onOpenVoiceMemo: () -> Unit,
@@ -513,6 +519,107 @@ fun HomeScreen(
                 }
             }
 
+            val focus = state.focusStatus
+            if (paired && focus != null && (focus.timerRunning || focus.paused || focus.deepFocus)) {
+                item(key = "live_focus_sync_card") {
+                    var liveSecs by remember(focus.remainingSecs, focus.timerRunning, focus.paused, focus.mode, focus.updatedAtMs) {
+                        mutableIntStateOf(focus.remainingSecs)
+                    }
+                    LaunchedEffect(focus.remainingSecs, focus.timerRunning, focus.paused, focus.mode, focus.updatedAtMs) {
+                        if (focus.timerRunning && !focus.paused) {
+                            while (true) {
+                                delay(1_000L)
+                                liveSecs = if (focus.mode == "stopwatch") {
+                                    liveSecs + 1
+                                } else {
+                                    (liveSecs - 1).coerceAtLeast(0)
+                                }
+                            }
+                        }
+                    }
+                    val mm = liveSecs / 60
+                    val ss = liveSecs % 60
+                    val modeName = when (focus.mode) {
+                        "timer" -> "Timer"
+                        "stopwatch" -> "Stopwatch"
+                        else -> if (focus.isBreak) "Break" else "Pomodoro"
+                    }
+                    val statusTag = when {
+                        focus.timerRunning && !focus.paused -> "Running"
+                        focus.paused -> "Paused"
+                        else -> "Active"
+                    }
+                    val presetPart = focus.presetLabel.ifBlank { focus.preset }.takeIf { it.isNotBlank() }
+                    val accent = if (focus.isBreak) NensColors.AccentEmerald else NensColors.AccentViolet
+
+                    NensCard(
+                        borderColor = Color.Transparent,
+                        contentPadding = PaddingValues(14.dp),
+                        onClick = onOpenFocusMixer,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "$modeName · $statusTag",
+                                        color = accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    if (presetPart != null) {
+                                        Text(
+                                            text = "· $presetPart",
+                                            color = NensColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = String.format(Locale.US, "%02d:%02d", mm, ss),
+                                    style = TabularStyle,
+                                    color = NensColors.TextPrimary,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            NensPillChip(
+                                label = if (focus.deepFocus) "DND ON" else "DND",
+                                selected = focus.deepFocus,
+                                accent = NensColors.AccentEmerald,
+                                onClick = onFocusToggleDnd,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = accent.copy(alpha = 0.18f),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onFocusToggleTimer),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (focus.timerRunning && !focus.paused) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (focus.timerRunning && !focus.paused) "Pause Focus" else "Start Focus",
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     text = stringResource(R.string.home_quick_actions),
@@ -546,15 +653,37 @@ fun HomeScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val focusSub = state.focusStatus?.let { fs ->
+                            val mm = fs.remainingSecs / 60
+                            val ss = fs.remainingSecs % 60
+                            val tStr = String.format(Locale.US, "%02d:%02d", mm, ss)
+                            when {
+                                fs.timerRunning && !fs.paused -> "Running · $tStr"
+                                fs.paused -> "Paused · $tStr"
+                                fs.deepFocus -> "Deep Focus · $tStr"
+                                else -> null
+                            }
+                        } ?: stringResource(R.string.action_focus_mixer_sub)
                         NensBentoButton(
                             title = stringResource(R.string.action_focus_mixer),
-                            subtitle = stringResource(R.string.action_focus_mixer_sub),
+                            subtitle = focusSub,
                             icon = Icons.Rounded.SelfImprovement,
                             accent = NensColors.AccentViolet,
                             enabled = paired,
                             modifier = Modifier.weight(1f),
                             onClick = onOpenFocusMixer,
                         )
+                        NensBentoButton(
+                            title = stringResource(R.string.action_notes),
+                            subtitle = stringResource(R.string.action_notes_sub),
+                            icon = Icons.Rounded.EditNote,
+                            accent = NensColors.AccentAmber,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenNotes,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_scan_doc),
                             subtitle = stringResource(R.string.action_scan_doc_sub),
@@ -564,8 +693,6 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onScanDocument,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_webcam),
                             subtitle = stringResource(R.string.action_webcam_sub),
@@ -575,6 +702,8 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onOpenWebcam,
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_voice_memo),
                             subtitle = stringResource(R.string.action_voice_memo_sub),
@@ -584,8 +713,6 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onOpenVoiceMemo,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_screenshot),
                             subtitle = stringResource(R.string.action_screenshot_sub),
@@ -595,6 +722,8 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onQuickScreenshot,
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_send_files),
                             subtitle = stringResource(R.string.action_send_files_sub),
@@ -604,8 +733,6 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onSendFiles,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_push_clip),
                             subtitle = stringResource(R.string.action_push_clip_sub),
@@ -615,6 +742,8 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onPushClipboard,
                         )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_live_pad),
                             subtitle = stringResource(R.string.action_live_pad_sub),
@@ -624,6 +753,7 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                             onClick = onOpenTrackpadActivity,
                         )
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }

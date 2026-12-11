@@ -27,8 +27,8 @@
     <string name="perm_active">Active</string>
     <string name="perm_tap_grant">Tap to Grant</string>
     <string name="perm_grant_overlay">Grant Display Over Apps (Overlay Fallback)</string>
-    <string name="perm_read_logs_ok">Optional ADB READ_LOGS: Granted</string>
-    <string name="perm_read_logs_missing">Optional ADB READ_LOGS: Not set</string>
+    <string name="perm_read_logs_ok">Granted — No-Accessibility Clip Sync Active</string>
+    <string name="perm_read_logs_missing">Not Granted</string>
     <string name="perm_copy_adb">Copy ADB Cmd</string>
 
     <string name="settings_security_title">Security &amp; Connection</string>
@@ -95,6 +95,8 @@
     <string name="action_push_clip_sub">Phone -> PC</string>
     <string name="action_live_pad">Live Screen &amp; Pad</string>
     <string name="action_live_pad_sub">Fullscreen control</string>
+    <string name="action_notes">Quick Notes</string>
+    <string name="action_notes_sub">Scratchpad &amp; To-Do</string>
 
     <!-- Remote Screen -->
     <string name="remote_title">Remote Control</string>
@@ -119,6 +121,7 @@
     <string name="activity_webcam">Wireless Webcam</string>
     <string name="activity_qr_scan">Pair with Nens PC</string>
     <string name="activity_voice_memo">Voice Memo</string>
+    <string name="activity_notes">Quick Notes</string>
 
     <!-- Quick Settings Tiles -->
     <string name="tile_push_clipboard">Push Clipboard</string>

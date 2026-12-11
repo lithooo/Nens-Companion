@@ -32,19 +32,25 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -58,6 +64,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -66,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,18 +88,23 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.mynotch.companion.AppAudioSessionItem
 import com.mynotch.companion.R
+import com.mynotch.companion.SystemStatsSnapshot
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.TabularStyle
+import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private data class PowerOption(
     val action: String,
@@ -123,6 +137,9 @@ fun RemoteScreen(
     onAppVolumeCommit: (Int, Int) -> Unit,
     onAppToggleMute: (Int, Boolean) -> Unit,
     onPowerAction: (String) -> Unit,
+    onScheduleShutdownTimer: (Int) -> Unit,
+    onCancelShutdownTimer: () -> Unit,
+    onOpenNotes: () -> Unit,
     onQuickScreenshot: () -> Unit,
 ) {
     val cfg = state.pairedPc
@@ -131,7 +148,31 @@ fun RemoteScreen(
 
     var showMixerSheet by remember { mutableStateOf(false) }
     var showPowerSheet by remember { mutableStateOf(false) }
+    var showCustomShutdownDialog by remember { mutableStateOf(false) }
     var pendingPowerConfirm by remember { mutableStateOf<PowerOption?>(null) }
+
+    val targetShutdownMs = state.shutdownTargetEpochMs
+    var shutdownRemainingSecs by remember(targetShutdownMs) {
+        mutableLongStateOf(
+            if (targetShutdownMs != null && targetShutdownMs > 0L) {
+                ((targetShutdownMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        )
+    }
+    LaunchedEffect(targetShutdownMs) {
+        if (targetShutdownMs != null && targetShutdownMs > 0L) {
+            while (true) {
+                val rem = ((targetShutdownMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                shutdownRemainingSecs = rem
+                if (rem <= 0L) break
+                delay(1_000L)
+            }
+        } else {
+            shutdownRemainingSecs = 0L
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -487,6 +528,23 @@ fun RemoteScreen(
                         }
                     }
 
+                    // Live PC System Monitor Card (Borderless #121214 OLED, foreground-only)
+                    if (cfg != null) {
+                        item(key = "pc_system_monitor") {
+                            SystemMonitorCard(stats = state.systemStats)
+                        }
+                    }
+
+                    // Active Shutdown Timer Live Countdown Banner
+                    if (targetShutdownMs != null && shutdownRemainingSecs > 0L) {
+                        item(key = "shutdown_countdown_banner") {
+                            ShutdownTimerCountdownBanner(
+                                remainingSecs = shutdownRemainingSecs,
+                                onCancel = onCancelShutdownTimer,
+                            )
+                        }
+                    }
+
                     // Action Row -> Per-App Volume Mixer Sheet & PC Power Controls Sheet
                     item {
                         Row(
@@ -540,10 +598,50 @@ fun RemoteScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Lock, Sleep, Restart",
-                                    color = NensColors.TextSecondary,
+                                    text = if (shutdownRemainingSecs > 0L) {
+                                        "Shutdown in ${formatCountdown(shutdownRemainingSecs)}"
+                                    } else {
+                                        "Lock, Sleep, Timer"
+                                    },
+                                    style = TabularStyle,
+                                    color = if (shutdownRemainingSecs > 0L) NensColors.AccentRose else NensColors.TextSecondary,
                                     fontSize = 12.sp,
                                 )
+                            }
+                        }
+                    }
+
+                    // Quick Notes & Checklist Remote Entry
+                    item(key = "remote_notes_entry") {
+                        NensCard(
+                            borderColor = Color.Transparent,
+                            contentPadding = PaddingValues(14.dp),
+                            onClick = onOpenNotes,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EditNote,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentAmber,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.action_notes),
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Two-way synced scratchpad & checklist",
+                                        color = NensColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
                             }
                         }
                     }
@@ -631,6 +729,7 @@ fun RemoteScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -641,6 +740,57 @@ fun RemoteScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
+                if (targetShutdownMs != null && shutdownRemainingSecs > 0L) {
+                    ShutdownTimerCountdownBanner(
+                        remainingSecs = shutdownRemainingSecs,
+                        onCancel = onCancelShutdownTimer,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(NensColors.CardSurfaceHi)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = NensColors.AccentAmber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Shutdown Timer",
+                            color = NensColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(15, 30, 60).forEach { mins ->
+                            NensPillChip(
+                                label = "${mins}m",
+                                selected = false,
+                                accent = NensColors.AccentAmber,
+                                onClick = { onScheduleShutdownTimer(mins) },
+                            )
+                        }
+                        NensPillChip(
+                            label = "Custom",
+                            selected = false,
+                            accent = NensColors.AccentCyan,
+                            onClick = { showCustomShutdownDialog = true },
+                        )
+                    }
+                }
                 options.forEach { opt ->
                     NensCard(
                         containerColor = NensColors.CardSurfaceHi,
@@ -727,6 +877,297 @@ fun RemoteScreen(
             onConfirm = { onPowerAction(opt.action) },
             onDismiss = { pendingPowerConfirm = null },
         )
+    }
+
+    if (showCustomShutdownDialog) {
+        CustomShutdownMinutesDialog(
+            onSchedule = { mins ->
+                showCustomShutdownDialog = false
+                onScheduleShutdownTimer(mins)
+            },
+            onDismiss = { showCustomShutdownDialog = false },
+        )
+    }
+}
+
+private fun formatCountdown(totalSecs: Long): String {
+    val s = totalSecs.coerceAtLeast(0L)
+    val hrs = s / 3600L
+    val mins = (s % 3600L) / 60L
+    val secs = s % 60L
+    return if (hrs > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+}
+
+@Composable
+private fun ShutdownTimerCountdownBanner(
+    remainingSecs: Long,
+    onCancel: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = NensColors.AccentRose.copy(alpha = 0.14f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = NensColors.AccentRose,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Scheduled Shutdown",
+                    color = NensColors.AccentRose,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = formatCountdown(remainingSecs),
+                    style = TabularStyle,
+                    color = NensColors.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Button(
+                onClick = onCancel,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NensColors.AccentRose,
+                    contentColor = Color.White,
+                ),
+            ) {
+                Text("Cancel Timer", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomShutdownMinutesDialog(
+    onSchedule: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var minsInput by remember { mutableStateOf("45") }
+    val parsed = minsInput.trim().toIntOrNull()
+    val valid = parsed != null && parsed in 1..480
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = NensColors.CardSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Custom Shutdown Timer",
+                    color = NensColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Enter minutes until PC shutdown (1–480).",
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+                OutlinedTextField(
+                    value = minsInput,
+                    onValueChange = { s -> minsInput = s.filter { it.isDigit() }.take(3) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    placeholder = { Text("Minutes (1-480)", color = NensColors.TextMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = NensColors.AccentCyan,
+                        unfocusedBorderColor = NensColors.HairlineStrong,
+                        focusedTextColor = NensColors.TextPrimary,
+                        unfocusedTextColor = NensColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.CardSurfaceHi,
+                            contentColor = NensColors.TextPrimary,
+                        ),
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { if (parsed != null) onSchedule(parsed) },
+                        enabled = valid,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NensColors.AccentAmber,
+                            contentColor = NensColors.OledBlack,
+                        ),
+                    ) {
+                        Text("Schedule", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemMonitorCard(stats: SystemStatsSnapshot?) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = NensColors.CardSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Memory,
+                        contentDescription = null,
+                        tint = NensColors.AccentCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "PC System Monitor",
+                        color = NensColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = if (stats != null) "Live" else "Connecting...",
+                    color = if (stats != null) NensColors.AccentEmerald else NensColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                StatMetricColumn(
+                    label = "CPU",
+                    value = stats?.let { "${it.cpuPct.roundToInt()}%" } ?: "—",
+                    fraction = (stats?.cpuPct ?: 0f) / 100f,
+                    accent = NensColors.AccentCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                StatMetricColumn(
+                    label = "GPU",
+                    value = stats?.let { "${it.gpuPct.roundToInt()}%" } ?: "—",
+                    fraction = (stats?.gpuPct ?: 0f) / 100f,
+                    accent = NensColors.AccentViolet,
+                    modifier = Modifier.weight(1f),
+                )
+                StatMetricColumn(
+                    label = "RAM",
+                    value = stats?.let { "${it.ramPct.roundToInt()}%" } ?: "—",
+                    fraction = (stats?.ramPct ?: 0f) / 100f,
+                    accent = NensColors.AccentEmerald,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val ramDetail = if (stats != null && stats.ramTotalGb > 0f) {
+                    String.format(Locale.US, "RAM %.1f / %.1f GB", stats.ramUsedGb, stats.ramTotalGb)
+                } else {
+                    "RAM —"
+                }
+                val cpuTempStr = stats?.cpuTempC?.let { "${it.roundToInt()}°C" } ?: "—"
+                val gpuTempStr = stats?.gpuTempC?.let { "${it.roundToInt()}°C" } ?: "—"
+                Text(
+                    text = ramDetail,
+                    style = TabularStyle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                )
+                Text(
+                    text = "CPU $cpuTempStr · GPU $gpuTempStr",
+                    style = TabularStyle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatMetricColumn(
+    label: String,
+    value: String,
+    fraction: Float,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = label,
+            color = NensColors.TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = value,
+            style = TabularStyle,
+            color = NensColors.TextPrimary,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(NensColors.CardSurfaceHi),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(3.dp)
+                    .background(accent),
+            )
+        }
     }
 }
 

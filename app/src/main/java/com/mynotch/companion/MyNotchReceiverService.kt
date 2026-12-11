@@ -57,13 +57,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MyNotchReceiverService : Service() {
     companion object {
         const val ACTION_BROADCAST_STATE = "com.mynotch.companion.STATE_UPDATED"
+        const val ACTION_FOCUS_SYNCED = "com.mynotch.companion.FOCUS_SYNCED"
         const val ACTION_MEDIA_PREV = "com.mynotch.companion.MEDIA_PREV"
         const val ACTION_MEDIA_PLAY_PAUSE = "com.mynotch.companion.MEDIA_PLAY_PAUSE"
         const val ACTION_MEDIA_NEXT = "com.mynotch.companion.MEDIA_NEXT"
         @Volatile
         var pcFocusDndActive: Boolean = false
         @Volatile
+        var latestFocusStatus: RemoteFocusStatus? = null
+        @Volatile
         var activeInstance: MyNotchReceiverService? = null
+
+        fun updateLatestFocusStatus(focus: RemoteFocusStatus) {
+            latestFocusStatus = focus
+            pcFocusDndActive = focus.deepFocus
+        }
         private const val CH_SERVICE = "mynotch_sync_service"
         private const val CH_TRANSFER = "mynotch_transfers"
         private const val CH_MEDIA = "mynotch_pc_media"
@@ -1150,7 +1158,26 @@ class MyNotchReceiverService : Service() {
                 val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqEnc, reqAad, encKey) ?: ByteArray(0)
                 val active = runCatching { JSONObject(body.toString(Charsets.UTF_8)).optBoolean("active", false) }.getOrDefault(false)
                 pcFocusDndActive = active
+                sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
                 writeJson(os, 200, """{"ok":true,"focus_dnd":$active}""", respEncCtx)
+                return
+            }
+
+            if (method == "POST" && pathOnly == "/focus-sync") {
+                val body = readMaybeEncryptedBody(inp, contentLen, 32 * 1024, reqEnc, reqAad, encKey)
+                if (body == null) {
+                    writeJson(os, 400, """{"ok":false,"error":"invalid focus-sync body"}""", respEncCtx)
+                    return
+                }
+                val o = runCatching { JSONObject(body.toString(Charsets.UTF_8)) }.getOrNull()
+                val focusObj = o?.optJSONObject("focus")
+                if (focusObj != null) {
+                    val parsed = HybridClient.parseFocusSnapshot(focusObj)
+                    updateLatestFocusStatus(parsed)
+                    sendBroadcast(Intent(ACTION_FOCUS_SYNCED).setPackage(packageName))
+                    sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
+                }
+                writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
             }
 

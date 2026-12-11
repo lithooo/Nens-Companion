@@ -27,8 +27,8 @@
     <string name="perm_active">نشط</string>
     <string name="perm_tap_grant">اضغط للتفعيل</string>
     <string name="perm_grant_overlay">منح الظهور فوق التطبيقات</string>
-    <string name="perm_read_logs_ok">صلاحية ADB READ_LOGS الاختيارية: ممنوحة</string>
-    <string name="perm_read_logs_missing">صلاحية ADB READ_LOGS الاختيارية: غير مضبوطة</string>
+    <string name="perm_read_logs_ok">ممنوحة — مزامنة الحافظة بدون إمكانية الوصول نشطة</string>
+    <string name="perm_read_logs_missing">غير ممنوحة</string>
     <string name="perm_copy_adb">نسخ أمر ADB</string>
 
     <string name="settings_security_title">الأمان والاتصال</string>
@@ -95,6 +95,8 @@
     <string name="action_push_clip_sub">الهاتف إلى الحاسوب</string>
     <string name="action_live_pad">الشاشة ولوحة اللمس</string>
     <string name="action_live_pad_sub">تحكم بملء الشاشة</string>
+    <string name="action_notes">ملاحظات سريعة</string>
+    <string name="action_notes_sub">مسودة وقائمة مهام</string>
 
     <!-- Remote Screen -->
     <string name="remote_title">التحكم عن بُعد</string>
@@ -119,6 +121,7 @@
     <string name="activity_webcam">الكاميرا اللاسلكية</string>
     <string name="activity_qr_scan">الاقتران مع حاسوب Nens</string>
     <string name="activity_voice_memo">المذكرة الصوتية</string>
+    <string name="activity_notes">ملاحظات سريعة</string>
 
     <!-- Quick Settings Tiles -->
     <string name="tile_push_clipboard">إرسال الحافظة</string>
