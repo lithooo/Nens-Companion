@@ -1891,18 +1891,112 @@ object HybridClient {
     ): Pair<Uri?, String> {
         val wantEnc = peerStreamEncSupported || strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
         return try {
-            downloadPcFileOnce(ctx, cfg, root, entry, wantEnc, onProgress)
+            downloadPcFileToDownloadsOnce(ctx, cfg, root, entry, wantEnc, onProgress)
         } catch (err: Throwable) {
             if (!wantEnc && (err.message?.contains(" 426 ") == true)) {
                 peerStreamEncSupported = true
-                downloadPcFileOnce(ctx, cfg, root, entry, true, onProgress)
+                downloadPcFileToDownloadsOnce(ctx, cfg, root, entry, true, onProgress)
             } else {
                 throw err
             }
         }
     }
 
-    private fun downloadPcFileOnce(
+    fun downloadPcFileToCache(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        entry: PcFileEntry,
+        cancelFlag: AtomicBoolean? = null,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): Pair<java.io.File, String> {
+        val wantEnc = peerStreamEncSupported || strictEncryptionEnabled || Prefs.isStrictEncryptionEnabled(ctx)
+        return try {
+            downloadPcFileToCacheOnce(ctx, cfg, root, entry, wantEnc, cancelFlag, onProgress)
+        } catch (err: Throwable) {
+            if (!wantEnc && (err.message?.contains(" 426 ") == true)) {
+                peerStreamEncSupported = true
+                downloadPcFileToCacheOnce(ctx, cfg, root, entry, true, cancelFlag, onProgress)
+            } else {
+                throw err
+            }
+        }
+    }
+
+    fun saveCachedFileToDownloads(
+        ctx: Context,
+        sourceFile: java.io.File,
+        entry: PcFileEntry,
+        routeLabel: String,
+    ): Uri? {
+        val (savedUri, destStream) = openDownloadsOutputStream(ctx, entry.name)
+        var written = 0L
+        try {
+            destStream.use { out ->
+                sourceFile.inputStream().use { inp ->
+                    val buf = ByteArray(65_536)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        written += n
+                    }
+                    out.flush()
+                }
+            }
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
+                runCatching { ctx.contentResolver.delete(savedUri, null, null) }
+            }
+            throw t
+        }
+        finalizeDownloadsEntry(ctx, savedUri)
+        val rec = TransferRecord(
+            direction = "PC -> Phone",
+            fileName = entry.name,
+            bytes = written,
+            route = routeLabel,
+            timestampMs = System.currentTimeMillis(),
+            uriString = savedUri?.toString(),
+        )
+        Prefs.appendHistory(ctx, rec)
+        return savedUri
+    }
+
+    private fun openDownloadsOutputStream(
+        ctx: Context,
+        fileName: String,
+    ): Pair<Uri?, java.io.OutputStream> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Nens")
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val u = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: error("Cannot create Download entry")
+            val os = ctx.contentResolver.openOutputStream(u) ?: error("Cannot open Download stream")
+            u to os
+        } else {
+            val dir = java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                "Nens",
+            ).apply { mkdirs() }
+            val f = java.io.File(dir, fileName)
+            Uri.fromFile(f) to f.outputStream()
+        }
+    }
+
+    private fun finalizeDownloadsEntry(ctx: Context, savedUri: Uri?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
+            val doneCv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+            }
+            ctx.contentResolver.update(savedUri, doneCv, null, null)
+        }
+    }
+
+    private fun downloadPcFileToDownloadsOnce(
         ctx: Context,
         cfg: PairedPcConfig,
         root: String,
@@ -1910,6 +2004,82 @@ object HybridClient {
         useStreamEnc: Boolean,
         onProgress: (Long, Long) -> Unit,
     ): Pair<Uri?, String> {
+        val (savedUri, destStream) = openDownloadsOutputStream(ctx, entry.name)
+        val (received, routeLabel) = try {
+            streamPcFileOnce(
+                ctx = ctx,
+                cfg = cfg,
+                root = root,
+                entry = entry,
+                useStreamEnc = useStreamEnc,
+                cancelFlag = null,
+                destStream = destStream,
+                onProgress = onProgress,
+            )
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
+                runCatching { ctx.contentResolver.delete(savedUri, null, null) }
+            }
+            throw t
+        }
+        finalizeDownloadsEntry(ctx, savedUri)
+        val rec = TransferRecord(
+            direction = "PC -> Phone",
+            fileName = entry.name,
+            bytes = received,
+            route = routeLabel,
+            timestampMs = System.currentTimeMillis(),
+            uriString = savedUri?.toString(),
+        )
+        Prefs.appendHistory(ctx, rec)
+        NensLog.i("Download", "Completed ${entry.name} ($received B) via $routeLabel")
+        return savedUri to routeLabel
+    }
+
+    private fun downloadPcFileToCacheOnce(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        entry: PcFileEntry,
+        useStreamEnc: Boolean,
+        cancelFlag: AtomicBoolean?,
+        onProgress: (Long, Long) -> Unit,
+    ): Pair<java.io.File, String> {
+        val cacheDir = java.io.File(ctx.cacheDir, "pc_preview_cache").apply { mkdirs() }
+        val safeName = entry.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "preview.bin" }
+        val tempFile = java.io.File(cacheDir, "${UUID.randomUUID()}_$safeName")
+        val (_, routeLabel) = try {
+            streamPcFileOnce(
+                ctx = ctx,
+                cfg = cfg,
+                root = root,
+                entry = entry,
+                useStreamEnc = useStreamEnc,
+                cancelFlag = cancelFlag,
+                destStream = tempFile.outputStream(),
+                onProgress = onProgress,
+            )
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            throw t
+        }
+        return tempFile to routeLabel
+    }
+
+    private fun streamPcFileOnce(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        entry: PcFileEntry,
+        useStreamEnc: Boolean,
+        cancelFlag: AtomicBoolean?,
+        destStream: java.io.OutputStream,
+        onProgress: (Long, Long) -> Unit,
+    ): Pair<Long, String> {
+        if (cancelFlag?.get() == true) {
+            runCatching { destStream.close() }
+            throw CancellationException("Preview cancelled")
+        }
         val encRoot = URLEncoder.encode(root, "UTF-8")
         val encPath = URLEncoder.encode(entry.relPath, "UTF-8").replace("+", "%20")
         val encKey = CryptoHelper.deriveKey(cfg.token)
@@ -1974,33 +2144,15 @@ object HybridClient {
             val contentLen = parsedUnencSize ?: parsedContentLen ?: entry.size
             NensLog.i("Download", "Streaming ${entry.name} via ${ep.routeLabel} (aesChunked=$respChunked, httpChunked=$httpChunked, expectedPlain=$contentLen)")
 
-            val savedUri: Uri?
-            val destStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val cv = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, entry.name)
-                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Nens")
-                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val u = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                    ?: error("Cannot create Download entry")
-                savedUri = u
-                ctx.contentResolver.openOutputStream(u) ?: error("Cannot open Download stream")
-            } else {
-                val dir = java.io.File(
-                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
-                    "Nens",
-                ).apply { mkdirs() }
-                val f = java.io.File(dir, entry.name)
-                savedUri = Uri.fromFile(f)
-                f.outputStream()
-            }
-
             var received = 0L
             try {
                 destStream.use { out ->
                     val buf = ByteArray(65_536)
                     var lastUi = 0L
                     while (true) {
+                        if (cancelFlag?.get() == true) {
+                            throw CancellationException("Preview cancelled")
+                        }
                         val n = inp.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
@@ -2014,30 +2166,11 @@ object HybridClient {
                     out.flush()
                 }
             } catch (t: Throwable) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
-                    runCatching { ctx.contentResolver.delete(savedUri, null, null) }
-                }
                 NensLog.e("Download", "Stream failed for ${entry.name} via ${ep.routeLabel} after $received B", t)
                 throw t
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && savedUri != null) {
-                val doneCv = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
-                }
-                ctx.contentResolver.update(savedUri, doneCv, null, null)
-            }
             onProgress(received, contentLen.coerceAtLeast(received))
-            val rec = TransferRecord(
-                direction = "PC -> Phone",
-                fileName = entry.name,
-                bytes = received,
-                route = ep.routeLabel,
-                timestampMs = System.currentTimeMillis(),
-                uriString = savedUri?.toString(),
-            )
-            Prefs.appendHistory(ctx, rec)
-            NensLog.i("Download", "Completed ${entry.name} ($received B) via ${ep.routeLabel}")
-            return savedUri to ep.routeLabel
+            return received to ep.routeLabel
         }
     }
 
@@ -2291,18 +2424,19 @@ object HybridClient {
         relPath: String,
         size: Int = 160,
     ): Bitmap? {
+        val clampedSize = size.coerceIn(64, 1280)
         val encRoot = URLEncoder.encode(root, "UTF-8")
         val encPath = URLEncoder.encode(relPath, "UTF-8").replace("+", "%20")
         return runCatching {
             val (status, bytes, _) = sendHttpRawRequest(
                 cfg = cfg,
                 method = "GET",
-                pathAndQuery = "/remote/file-thumb?root=$encRoot&path=$encPath&size=${size.coerceIn(64, 512)}",
+                pathAndQuery = "/remote/file-thumb?root=$encRoot&path=$encPath&size=$clampedSize",
                 contentType = "application/octet-stream",
                 body = ByteArray(0),
                 ctx = ctx,
                 encryptPayload = true,
-                timeoutMs = 8_000,
+                timeoutMs = if (clampedSize > 512) 15_000 else 8_000,
             )
             if (status == 200 && bytes.isNotEmpty()) {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)

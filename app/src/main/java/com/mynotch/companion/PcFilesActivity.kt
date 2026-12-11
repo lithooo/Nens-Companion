@@ -1,25 +1,49 @@
 package com.mynotch.companion
 
+import android.content.ClipData
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.SurfaceTexture
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import android.view.Surface
+import android.view.TextureView
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,53 +54,132 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import androidx.core.content.FileProvider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.NensShimmerBox
 import com.mynotch.companion.ui.theme.NensColors
-import androidx.compose.ui.res.stringResource
-import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private enum class PreviewFileKind {
+    IMAGE,
+    VIDEO,
+    PDF,
+    OTHER,
+}
+
+private fun classifyPreviewKind(ext: String): PreviewFileKind =
+    when (ext.trim().trimStart('.').lowercase(Locale.US)) {
+        "png", "jpg", "jpeg", "webp", "bmp", "gif", "ico", "tif", "tiff" -> PreviewFileKind.IMAGE
+        "mp4", "mov", "mkv", "webm", "m4v", "avi", "wmv" -> PreviewFileKind.VIDEO
+        "pdf" -> PreviewFileKind.PDF
+        else -> PreviewFileKind.OTHER
+    }
+
+private sealed interface PreviewBodyState {
+    data class Loading(
+        val progressBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val label: String = "Loading preview...",
+    ) : PreviewBodyState
+
+    data class ImageReady(val bitmap: Bitmap, val route: String) : PreviewBodyState
+    data class VideoReady(val file: File, val route: String) : PreviewBodyState
+    data class PdfReady(val file: File, val route: String) : PreviewBodyState
+    data class OtherReady(val file: File?, val route: String) : PreviewBodyState
+    data class Error(val message: String) : PreviewBodyState
+}
+
+private data class QuickPreviewState(
+    val sessionId: Long,
+    val root: String,
+    val entry: PcFileEntry,
+    val kind: PreviewFileKind,
+    val body: PreviewBodyState,
+    val isDownloadingToDevice: Boolean = false,
+    val isPreparingShare: Boolean = false,
+)
 
 private data class PcFilesUiState(
     val pcName: String = "",
@@ -88,16 +191,19 @@ private data class PcFilesUiState(
     val isRefreshing: Boolean = false,
     val statusLine: String = "Loading...",
     val rawEntries: List<PcFileEntry> = emptyList(),
+    val preview: QuickPreviewState? = null,
 )
 
 class PcFilesActivity : AppCompatActivity() {
 
     private val ioExec = Executors.newSingleThreadExecutor()
-    private val thumbExec = Executors.newFixedThreadPool(3)
+    private val previewExec = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateFlow = MutableStateFlow(PcFilesUiState())
+    private val previewSessionCounter = AtomicLong(0L)
+    private var activePreviewCancel: AtomicBoolean? = null
 
-    private val thumbCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    private val thumbCache = object : LruCache<String, Bitmap>(10 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -140,7 +246,13 @@ class PcFilesActivity : AppCompatActivity() {
                     onSearchChange = { q -> stateFlow.update { it.copy(searchQuery = q) } },
                     onSortChange = { s -> stateFlow.update { it.copy(sortMode = s) } },
                     onEntryClick = ::handleEntryClick,
+                    onDirectDownload = ::downloadEntryToDevice,
                     loadThumb = ::loadFileThumbSuspend,
+                    onRetryPreview = ::retryActivePreview,
+                    onPreviewDownload = ::downloadActivePreview,
+                    onPreviewShare = ::shareActivePreview,
+                    onDismissPreview = ::dismissPreview,
+                    onCleanupTempFile = { f -> previewExec.execute { runCatching { f.delete() } } },
                 )
             }
         }
@@ -149,10 +261,22 @@ class PcFilesActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        activePreviewCancel?.set(true)
+        activePreviewCancel = null
+        purgePreviewCacheDir()
         thumbCache.evictAll()
-        thumbExec.shutdownNow()
+        previewExec.shutdownNow()
         ioExec.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun purgePreviewCacheDir() {
+        runCatching {
+            val dir = File(cacheDir, "pc_preview_cache")
+            if (dir.isDirectory) {
+                dir.listFiles()?.forEach { runCatching { it.delete() } }
+            }
+        }
     }
 
     private fun loadDirectory() {
@@ -190,6 +314,179 @@ class PcFilesActivity : AppCompatActivity() {
             loadDirectory()
             return
         }
+        openQuickPreview(stateFlow.value.root, entry)
+    }
+
+    private fun openQuickPreview(root: String, entry: PcFileEntry) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        activePreviewCancel?.set(true)
+        val cancelFlag = AtomicBoolean(false)
+        activePreviewCancel = cancelFlag
+        val sessionId = previewSessionCounter.incrementAndGet()
+        val kind = classifyPreviewKind(entry.ext)
+
+        if (kind == PreviewFileKind.OTHER) {
+            stateFlow.update {
+                it.copy(
+                    preview = QuickPreviewState(
+                        sessionId = sessionId,
+                        root = root,
+                        entry = entry,
+                        kind = kind,
+                        body = PreviewBodyState.OtherReady(
+                            file = null,
+                            route = it.routeLabel.ifBlank { "PC" },
+                        ),
+                    )
+                )
+            }
+            return
+        }
+
+        val initialLabel = when (kind) {
+            PreviewFileKind.IMAGE -> "Fetching HD preview..."
+            PreviewFileKind.VIDEO -> "Buffering encrypted video..."
+            PreviewFileKind.PDF -> "Loading encrypted PDF..."
+            PreviewFileKind.OTHER -> "Loading..."
+        }
+        stateFlow.update {
+            it.copy(
+                preview = QuickPreviewState(
+                    sessionId = sessionId,
+                    root = root,
+                    entry = entry,
+                    kind = kind,
+                    body = PreviewBodyState.Loading(
+                        progressBytes = 0L,
+                        totalBytes = if (kind == PreviewFileKind.IMAGE) 0L else entry.size,
+                        label = initialLabel,
+                    ),
+                )
+            )
+        }
+
+        previewExec.execute {
+            runCatching {
+                when (kind) {
+                    PreviewFileKind.IMAGE -> {
+                        val bmp = HybridClient.fetchPcFileThumb(this, cfg, root, entry.relPath, 1280)
+                        if (bmp != null) {
+                            PreviewBodyState.ImageReady(
+                                bitmap = bmp,
+                                route = HybridClient.lastConnectedRoute.ifBlank { stateFlow.value.routeLabel.ifBlank { "PC" } },
+                            )
+                        } else {
+                            // Fallback to downloading original image into temp cache if thumb decoder unsupported
+                            val (file, route) = HybridClient.downloadPcFileToCache(this, cfg, root, entry, cancelFlag) { done, total ->
+                                updatePreviewLoadingProgress(sessionId, done, total, "Loading full image...")
+                            }
+                            val decoded = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                            runCatching { file.delete() }
+                            if (decoded != null) {
+                                PreviewBodyState.ImageReady(decoded, route)
+                            } else {
+                                error("Unsupported image format")
+                            }
+                        }
+                    }
+                    PreviewFileKind.VIDEO -> {
+                        val (file, route) = HybridClient.downloadPcFileToCache(this, cfg, root, entry, cancelFlag) { done, total ->
+                            updatePreviewLoadingProgress(sessionId, done, total, "Streaming encrypted video...")
+                        }
+                        if (cancelFlag.get() || stateFlow.value.preview?.sessionId != sessionId) {
+                            runCatching { file.delete() }
+                            throw CancellationException("Preview dismissed")
+                        }
+                        PreviewBodyState.VideoReady(file = file, route = route)
+                    }
+                    PreviewFileKind.PDF -> {
+                        val (file, route) = HybridClient.downloadPcFileToCache(this, cfg, root, entry, cancelFlag) { done, total ->
+                            updatePreviewLoadingProgress(sessionId, done, total, "Downloading encrypted PDF...")
+                        }
+                        if (cancelFlag.get() || stateFlow.value.preview?.sessionId != sessionId) {
+                            runCatching { file.delete() }
+                            throw CancellationException("Preview dismissed")
+                        }
+                        PreviewBodyState.PdfReady(file = file, route = route)
+                    }
+                    PreviewFileKind.OTHER -> PreviewBodyState.OtherReady(null, stateFlow.value.routeLabel)
+                }
+            }.onSuccess { readyBody ->
+                mainHandler.post {
+                    stateFlow.update { st ->
+                        val cur = st.preview
+                        if (cur != null && cur.sessionId == sessionId && !cancelFlag.get()) {
+                            st.copy(preview = cur.copy(body = readyBody))
+                        } else {
+                            when (readyBody) {
+                                is PreviewBodyState.VideoReady -> previewExec.execute { runCatching { readyBody.file.delete() } }
+                                is PreviewBodyState.PdfReady -> previewExec.execute { runCatching { readyBody.file.delete() } }
+                                is PreviewBodyState.OtherReady -> readyBody.file?.let { f -> previewExec.execute { runCatching { f.delete() } } }
+                                else -> {}
+                            }
+                            st
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                mainHandler.post {
+                    stateFlow.update { st ->
+                        val cur = st.preview
+                        if (cur != null && cur.sessionId == sessionId) {
+                            st.copy(preview = cur.copy(body = PreviewBodyState.Error(err.message ?: "Preview failed")))
+                        } else {
+                            st
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updatePreviewLoadingProgress(sessionId: Long, done: Long, total: Long, label: String) {
+        mainHandler.post {
+            stateFlow.update { st ->
+                val cur = st.preview
+                if (cur != null && cur.sessionId == sessionId && cur.body is PreviewBodyState.Loading) {
+                    st.copy(
+                        preview = cur.copy(
+                            body = PreviewBodyState.Loading(
+                                progressBytes = done,
+                                totalBytes = total,
+                                label = label,
+                            )
+                        )
+                    )
+                } else {
+                    st
+                }
+            }
+        }
+    }
+
+    private fun retryActivePreview() {
+        val cur = stateFlow.value.preview ?: return
+        openQuickPreview(cur.root, cur.entry)
+    }
+
+    private fun dismissPreview() {
+        activePreviewCancel?.set(true)
+        activePreviewCancel = null
+        val cur = stateFlow.value.preview
+        stateFlow.update { it.copy(preview = null) }
+        // VideoReady/PdfReady temp files are deleted in DisposableEffect after MediaPlayer/PdfRenderer close;
+        // clean up OtherReady temp file if present.
+        if (cur?.body is PreviewBodyState.OtherReady) {
+            val f = cur.body.file
+            if (f != null) {
+                previewExec.execute { runCatching { f.delete() } }
+            }
+        }
+    }
+
+    private fun downloadEntryToDevice(entry: PcFileEntry) {
+        if (entry.isDir) return
         val cfg = Prefs.getPairedPc(this) ?: return
         val root = stateFlow.value.root
         Toast.makeText(this, "Downloading ${entry.name}...", Toast.LENGTH_SHORT).show()
@@ -203,6 +500,135 @@ class PcFilesActivity : AppCompatActivity() {
             }.onFailure { err ->
                 mainHandler.post {
                     Toast.makeText(this, "Download failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun downloadActivePreview() {
+        val cur = stateFlow.value.preview ?: return
+        if (cur.isDownloadingToDevice) return
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val sessionId = cur.sessionId
+        stateFlow.update { st ->
+            val p = st.preview
+            if (p != null && p.sessionId == sessionId) {
+                st.copy(preview = p.copy(isDownloadingToDevice = true))
+            } else st
+        }
+
+        ioExec.execute {
+            runCatching {
+                val cachedPair: Pair<File, String>? = when (val b = cur.body) {
+                    is PreviewBodyState.VideoReady -> if (b.file.exists()) b.file to b.route else null
+                    is PreviewBodyState.PdfReady -> if (b.file.exists()) b.file to b.route else null
+                    is PreviewBodyState.OtherReady -> if (b.file != null && b.file.exists()) b.file to b.route else null
+                    else -> null
+                }
+                if (cachedPair != null) {
+                    HybridClient.saveCachedFileToDownloads(this, cachedPair.first, cur.entry, cachedPair.second)
+                    cachedPair.second
+                } else {
+                    val (_, route) = HybridClient.downloadPcFileToDownloads(this, cfg, cur.root, cur.entry) { _, _ -> }
+                    route
+                }
+            }.onSuccess { route ->
+                mainHandler.post {
+                    stateFlow.update { st ->
+                        val p = st.preview
+                        if (p != null && p.sessionId == sessionId) {
+                            st.copy(preview = p.copy(isDownloadingToDevice = false))
+                        } else st
+                    }
+                    Toast.makeText(this, "Saved to Download/Nens via $route ✓", Toast.LENGTH_LONG).show()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    stateFlow.update { st ->
+                        val p = st.preview
+                        if (p != null && p.sessionId == sessionId) {
+                            st.copy(preview = p.copy(isDownloadingToDevice = false))
+                        } else st
+                    }
+                    Toast.makeText(this, "Download failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun shareActivePreview() {
+        val cur = stateFlow.value.preview ?: return
+        if (cur.isPreparingShare) return
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val sessionId = cur.sessionId
+        stateFlow.update { st ->
+            val p = st.preview
+            if (p != null && p.sessionId == sessionId) {
+                st.copy(preview = p.copy(isPreparingShare = true))
+            } else st
+        }
+
+        ioExec.execute {
+            runCatching {
+                val existingFile: File? = when (val b = cur.body) {
+                    is PreviewBodyState.VideoReady -> b.file.takeIf { it.exists() }
+                    is PreviewBodyState.PdfReady -> b.file.takeIf { it.exists() }
+                    is PreviewBodyState.OtherReady -> b.file?.takeIf { it.exists() }
+                    else -> null
+                }
+                val shareFile = existingFile ?: run {
+                    runCatching {
+                        HybridClient.downloadPcFileToCache(this, cfg, cur.root, cur.entry).first
+                    }.getOrElse { err ->
+                        val imgBody = cur.body as? PreviewBodyState.ImageReady ?: throw err
+                        val dir = File(cacheDir, "pc_preview_cache").apply { mkdirs() }
+                        val safeBase = cur.entry.name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "preview" }
+                        val fallback = File(dir, "${UUID.randomUUID()}_${safeBase}.jpg")
+                        FileOutputStream(fallback).use { fos ->
+                            imgBody.bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                        }
+                        fallback
+                    }
+                }
+                if (cur.body is PreviewBodyState.OtherReady && existingFile == null) {
+                    mainHandler.post {
+                        stateFlow.update { st ->
+                            val p = st.preview
+                            if (p != null && p.sessionId == sessionId) {
+                                st.copy(preview = p.copy(body = PreviewBodyState.OtherReady(shareFile, cur.body.route)))
+                            } else st
+                        }
+                    }
+                }
+                val ext = shareFile.extension.lowercase(Locale.US)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", shareFile)
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, cur.entry.name)
+                    clipData = ClipData.newRawUri(cur.entry.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }.onSuccess { sendIntent ->
+                mainHandler.post {
+                    stateFlow.update { st ->
+                        val p = st.preview
+                        if (p != null && p.sessionId == sessionId) {
+                            st.copy(preview = p.copy(isPreparingShare = false))
+                        } else st
+                    }
+                    startActivity(Intent.createChooser(sendIntent, "Share ${cur.entry.name}"))
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    stateFlow.update { st ->
+                        val p = st.preview
+                        if (p != null && p.sessionId == sessionId) {
+                            st.copy(preview = p.copy(isPreparingShare = false))
+                        } else st
+                    }
+                    Toast.makeText(this, "Share failed: ${err.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -234,7 +660,13 @@ private fun PcFilesComposeScreen(
     onSearchChange: (String) -> Unit,
     onSortChange: (String) -> Unit,
     onEntryClick: (PcFileEntry) -> Unit,
+    onDirectDownload: (PcFileEntry) -> Unit,
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
+    onRetryPreview: () -> Unit,
+    onPreviewDownload: () -> Unit,
+    onPreviewShare: () -> Unit,
+    onDismissPreview: () -> Unit,
+    onCleanupTempFile: (File) -> Unit,
 ) {
     val visibleEntries = remember(state.rawEntries, state.searchQuery, state.sortMode) {
         val q = state.searchQuery.trim().lowercase()
@@ -252,203 +684,238 @@ private fun PcFilesComposeScreen(
         }
     }
 
-    Column(
+    BackHandler(enabled = state.preview != null) {
+        onDismissPreview()
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NensColors.OledBlack)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp),
+            .background(NensColors.OledBlack),
     ) {
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = NensColors.CardSurfaceHi,
-                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = NensColors.TextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "${state.pcName} · ${stringResource(R.string.activity_pc_files)}",
-                        color = NensColors.TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = state.statusLine,
-                        style = TabularStyle,
-                        color = NensColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (state.currentPath.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = NensColors.CardSurfaceHi,
                         border = BorderStroke(0.75.dp, NensColors.HairlineRim),
                     ) {
-                        IconButton(onClick = onGoUp, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
                             Icon(
-                                imageVector = Icons.Rounded.ArrowUpward,
-                                contentDescription = "Up",
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = NensColors.TextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "${state.pcName} · ${stringResource(R.string.activity_pc_files)}",
+                            color = NensColors.TextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = state.statusLine,
+                            style = TabularStyle,
+                            color = NensColors.TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.currentPath.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = NensColors.CardSurfaceHi,
+                            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                        ) {
+                            IconButton(onClick = onGoUp, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowUpward,
+                                    contentDescription = "Up",
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = NensColors.CardSurfaceHi,
+                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                    ) {
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh",
                                 tint = NensColors.AccentCyan,
                                 modifier = Modifier.size(19.dp),
                             )
                         }
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = NensColors.CardSurfaceHi,
-                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                ) {
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = NensColors.AccentCyan,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
             }
-        }
 
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            NensPillChip(
-                label = "Downloads",
-                selected = state.root == "downloads",
-                onClick = { onSwitchRoot("downloads") },
-            )
-            NensPillChip(
-                label = "Desktop",
-                selected = state.root == "desktop",
-                onClick = { onSwitchRoot("desktop") },
-            )
-            val rootLabel = if (state.root == "desktop") "Desktop" else "Downloads"
-            val crumb = if (state.currentPath.isBlank()) "/$rootLabel" else "/$rootLabel/${state.currentPath}"
-            Text(
-                text = crumb,
-                color = NensColors.TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-        // Borderless search bar
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = NensColors.CardSurface,
-            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = NensColors.TextMuted,
-                    modifier = Modifier.size(18.dp),
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                NensPillChip(
+                    label = "Downloads",
+                    selected = state.root == "downloads",
+                    onClick = { onSwitchRoot("downloads") },
                 )
-                Spacer(Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (state.searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search files by name or extension...",
-                            color = NensColors.TextMuted,
-                            fontSize = 13.sp,
+                NensPillChip(
+                    label = "Desktop",
+                    selected = state.root == "desktop",
+                    onClick = { onSwitchRoot("desktop") },
+                )
+                val rootLabel = if (state.root == "desktop") "Desktop" else "Downloads"
+                val crumb = if (state.currentPath.isBlank()) "/$rootLabel" else "/$rootLabel/${state.currentPath}"
+                Text(
+                    text = crumb,
+                    color = NensColors.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = NensColors.CardSurface,
+                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = NensColors.TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (state.searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search files by name or extension...",
+                                color = NensColors.TextMuted,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = TextStyle(color = NensColors.TextPrimary, fontSize = 13.sp),
+                            cursorBrush = SolidColor(NensColors.AccentCyan),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = state.searchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        textStyle = TextStyle(color = NensColors.TextPrimary, fontSize = 13.sp),
-                        cursorBrush = SolidColor(NensColors.AccentCyan),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NensPillChip(
+                    label = "Newest",
+                    selected = state.sortMode == "newest",
+                    onClick = { onSortChange("newest") },
+                )
+                NensPillChip(
+                    label = "Name",
+                    selected = state.sortMode == "name",
+                    onClick = { onSortChange("name") },
+                )
+                NensPillChip(
+                    label = "Size",
+                    selected = state.sortMode == "size",
+                    onClick = { onSortChange("size") },
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (visibleEntries.isEmpty() && !state.isRefreshing) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (state.searchQuery.isNotBlank()) "No matching files." else "Folder is empty.",
+                            color = NensColors.TextSecondary,
+                            fontSize = 14.sp,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 18.dp),
+                    ) {
+                        items(
+                            items = visibleEntries,
+                            key = { "${state.root}:${it.relPath}" },
+                        ) { entry ->
+                            PcFileRowCard(
+                                root = state.root,
+                                entry = entry,
+                                loadThumb = loadThumb,
+                                onClick = { onEntryClick(entry) },
+                                onDownloadClick = { onDirectDownload(entry) },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NensPillChip(
-                label = "Newest",
-                selected = state.sortMode == "newest",
-                onClick = { onSortChange("newest") },
-            )
-            NensPillChip(
-                label = "Name",
-                selected = state.sortMode == "name",
-                onClick = { onSortChange("name") },
-            )
-            NensPillChip(
-                label = "Size",
-                selected = state.sortMode == "size",
-                onClick = { onSortChange("size") },
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-        PullToRefreshBox(
-            isRefreshing = state.isRefreshing,
-            onRefresh = onRefresh,
-            modifier = Modifier.weight(1f),
+        AnimatedVisibility(
+            visible = state.preview != null,
+            enter = fadeIn(animationSpec = tween(220)) + scaleIn(
+                initialScale = 0.96f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+            ),
+            exit = fadeOut(animationSpec = tween(160)) + scaleOut(
+                targetScale = 0.96f,
+                animationSpec = tween(160),
+            ),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(10f),
         ) {
-            if (visibleEntries.isEmpty() && !state.isRefreshing) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (state.searchQuery.isNotBlank()) "No matching files." else "Folder is empty.",
-                        color = NensColors.TextSecondary,
-                        fontSize = 14.sp,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 18.dp),
-                ) {
-                    items(
-                        items = visibleEntries,
-                        key = { "${state.root}:${it.relPath}" },
-                    ) { entry ->
-                        PcFileRowCard(
-                            root = state.root,
-                            entry = entry,
-                            loadThumb = loadThumb,
-                            onClick = { onEntryClick(entry) },
-                        )
-                    }
-                }
+            state.preview?.let { previewState ->
+                PcFileQuickPreviewModal(
+                    preview = previewState,
+                    onRetry = onRetryPreview,
+                    onDownload = onPreviewDownload,
+                    onShare = onPreviewShare,
+                    onDismiss = onDismissPreview,
+                    onCleanupTempFile = onCleanupTempFile,
+                )
             }
         }
     }
@@ -460,9 +927,11 @@ private fun PcFileRowCard(
     entry: PcFileEntry,
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
     onClick: () -> Unit,
+    onDownloadClick: () -> Unit,
 ) {
     var thumb by remember(root, entry.relPath, entry.modifiedSec) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(root, entry.relPath, entry.modifiedSec) { mutableStateOf(!entry.isDir) }
+    val kind = remember(entry.ext) { classifyPreviewKind(entry.ext) }
 
     LaunchedEffect(root, entry.relPath, entry.modifiedSec) {
         if (!entry.isDir) {
@@ -497,12 +966,46 @@ private fun PcFileRowCard(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    thumb != null -> Image(
-                        bitmap = thumb!!.asImageBitmap(),
-                        contentDescription = entry.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    thumb != null -> {
+                        Image(
+                            bitmap = thumb!!.asImageBitmap(),
+                            contentDescription = entry.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (kind == PreviewFileKind.VIDEO) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.68f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        } else if (kind == PreviewFileKind.PDF) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(2.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(NensColors.AccentRose.copy(alpha = 0.92f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "PDF",
+                                    color = Color.White,
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
+                    }
                     loading -> NensShimmerBox(modifier = Modifier.fillMaxSize(), cornerRadius = 12.dp)
                     else -> Text(
                         text = if (entry.isDir) "DIR" else entry.ext.uppercase().ifBlank { "FILE" }.take(4),
@@ -537,6 +1040,885 @@ private fun PcFileRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (!entry.isDir) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NensColors.CardSurfaceHi,
+                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                ) {
+                    IconButton(
+                        onClick = onDownloadClick,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Download ${entry.name}",
+                            tint = NensColors.AccentCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun PcFileQuickPreviewModal(
+    preview: QuickPreviewState,
+    onRetry: () -> Unit,
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+    onCleanupTempFile: (File) -> Unit,
+) {
+    val entry = preview.entry
+    val subtitle = remember(preview.body, entry.size) {
+        val sz = NetworkHelper.formatBytes(entry.size)
+        when (val b = preview.body) {
+            is PreviewBodyState.ImageReady -> "$sz · ${b.bitmap.width}×${b.bitmap.height} · via ${b.route}"
+            is PreviewBodyState.VideoReady -> "$sz · Video · via ${b.route}"
+            is PreviewBodyState.PdfReady -> "$sz · PDF · via ${b.route}"
+            is PreviewBodyState.OtherReady -> "$sz · ${entry.ext.uppercase().ifBlank { "FILE" }}"
+            else -> sz
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.name,
+                    color = NensColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = TabularStyle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = NensColors.CardSurfaceHi,
+                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+            ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close preview",
+                        tint = NensColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (val body = preview.body) {
+                is PreviewBodyState.Loading -> PreviewLoadingCard(body)
+                is PreviewBodyState.Error -> PreviewErrorCard(body.message, onRetry)
+                is PreviewBodyState.ImageReady -> ZoomableImagePreview(bitmap = body.bitmap)
+                is PreviewBodyState.VideoReady -> InlineVideoPreview(
+                    file = body.file,
+                    onCleanupFile = onCleanupTempFile,
+                )
+                is PreviewBodyState.PdfReady -> InlinePdfPreview(
+                    file = body.file,
+                    onCleanupFile = onCleanupTempFile,
+                )
+                is PreviewBodyState.OtherReady -> OtherFileInfoCard(
+                    root = preview.root,
+                    entry = entry,
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = NensColors.CardSurface,
+            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onDownload,
+                    enabled = !preview.isDownloadingToDevice,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NensColors.AccentEmerald,
+                        contentColor = NensColors.OledBlack,
+                    ),
+                ) {
+                    if (preview.isDownloadingToDevice) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = NensColors.OledBlack,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Download", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+
+                Button(
+                    onClick = onShare,
+                    enabled = !preview.isPreparingShare,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NensColors.AccentCyan,
+                        contentColor = NensColors.OledBlack,
+                    ),
+                ) {
+                    if (preview.isPreparingShare) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = NensColors.OledBlack,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NensColors.CardSurfaceHi,
+                        contentColor = NensColors.TextPrimary,
+                    ),
+                ) {
+                    Text("Close", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewLoadingCard(loading: PreviewBodyState.Loading) {
+    NensCard(
+        modifier = Modifier.fillMaxWidth(0.86f),
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(20.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(
+                color = NensColors.AccentCyan,
+                strokeWidth = 3.dp,
+                modifier = Modifier.size(34.dp),
+            )
+            Text(
+                text = loading.label,
+                color = NensColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (loading.totalBytes > 0L) {
+                val frac = (loading.progressBytes.toFloat() / loading.totalBytes.toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { frac },
+                    color = NensColors.AccentCyan,
+                    trackColor = NensColors.CardSurfaceHi,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                )
+                Text(
+                    text = "${NetworkHelper.formatBytes(loading.progressBytes)} / ${NetworkHelper.formatBytes(loading.totalBytes)}",
+                    style = TabularStyle,
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewErrorCard(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    NensCard(
+        modifier = Modifier.fillMaxWidth(0.86f),
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(20.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Unable to preview file",
+                color = NensColors.AccentRose,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = message,
+                color = NensColors.TextSecondary,
+                fontSize = 12.5.sp,
+            )
+            NensPillChip(
+                label = "Retry",
+                selected = true,
+                accent = NensColors.AccentCyan,
+                onClick = onRetry,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImagePreview(bitmap: Bitmap) {
+    val scope = rememberCoroutineScope()
+    val scaleAnim = remember(bitmap) { Animatable(1f) }
+    var offsetX by remember(bitmap) { mutableFloatStateOf(0f) }
+    var offsetY by remember(bitmap) { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(18.dp))
+            .background(NensColors.OledBlack)
+            .pointerInput(bitmap) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        scope.launch {
+                            if (scaleAnim.value > 1.25f) {
+                                offsetX = 0f
+                                offsetY = 0f
+                                scaleAnim.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                            } else {
+                                scaleAnim.animateTo(2.5f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                            }
+                        }
+                    },
+                )
+            }
+            .pointerInput(bitmap) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (scaleAnim.value * zoom).coerceIn(1f, 5f)
+                    scope.launch { scaleAnim.snapTo(nextScale) }
+                    if (nextScale > 1.01f) {
+                        val maxX = ((nextScale - 1f) * size.width) / 2f
+                        val maxY = ((nextScale - 1f) * size.height) / 2f
+                        offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                        offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Image preview",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
+                    translationX = offsetX
+                    translationY = offsetY
+                },
+        )
+        if (scaleAnim.value > 1.05f) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                shape = RoundedCornerShape(999.dp),
+                color = NensColors.CardSurface.copy(alpha = 0.88f),
+                border = BorderStroke(0.75.dp, NensColors.HairlineStrong),
+            ) {
+                Text(
+                    text = "${(scaleAnim.value * 100f).roundToInt()}%",
+                    style = TabularStyle,
+                    color = NensColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineVideoPreview(
+    file: File,
+    onCleanupFile: (File) -> Unit,
+) {
+    var mediaPlayer by remember(file) { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember(file) { mutableStateOf<Surface?>(null) }
+    var isPrepared by remember(file) { mutableStateOf(false) }
+    var isPlaying by remember(file) { mutableStateOf(false) }
+    var isMuted by remember(file) { mutableStateOf(false) }
+    var durationMs by remember(file) { mutableIntStateOf(0) }
+    var positionMs by remember(file) { mutableIntStateOf(0) }
+    var isSeeking by remember(file) { mutableStateOf(false) }
+    var seekPreviewMs by remember(file) { mutableFloatStateOf(0f) }
+    var aspectRatio by remember(file) { mutableFloatStateOf(16f / 9f) }
+    var videoErr by remember(file) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(file) {
+        onDispose {
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+            runCatching { activeSurface?.release() }
+            activeSurface = null
+            onCleanupFile(file)
+        }
+    }
+
+    LaunchedEffect(file, isPrepared, isPlaying, isSeeking) {
+        while (isPrepared && isPlaying) {
+            if (!isSeeking) {
+                val pos = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
+                positionMs = pos
+            }
+            delay(200L)
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(NensColors.OledBlack),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (videoErr != null) {
+                Text(
+                    text = videoErr ?: "Unable to play video",
+                    color = NensColors.AccentRose,
+                    fontSize = 13.sp,
+                )
+            } else {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(aspectRatio.coerceIn(0.35f, 3.0f)),
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    val surf = Surface(st)
+                                    activeSurface = surf
+                                    val mp = mediaPlayer ?: MediaPlayer().also { player ->
+                                        mediaPlayer = player
+                                        player.setOnPreparedListener { readyMp ->
+                                            val vw = readyMp.videoWidth
+                                            val vh = readyMp.videoHeight
+                                            if (vw > 0 && vh > 0) {
+                                                aspectRatio = vw.toFloat() / vh.toFloat()
+                                            }
+                                            durationMs = readyMp.duration.coerceAtLeast(0)
+                                            isPrepared = true
+                                            readyMp.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f)
+                                            readyMp.start()
+                                            isPlaying = true
+                                        }
+                                        player.setOnVideoSizeChangedListener { _, vw, vh ->
+                                            if (vw > 0 && vh > 0) {
+                                                aspectRatio = vw.toFloat() / vh.toFloat()
+                                            }
+                                        }
+                                        player.setOnCompletionListener {
+                                            isPlaying = false
+                                            positionMs = durationMs
+                                        }
+                                        player.setOnErrorListener { _, what, extra ->
+                                            isPrepared = false
+                                            isPlaying = false
+                                            videoErr = "Playback error ($what/$extra)"
+                                            true
+                                        }
+                                        runCatching {
+                                            player.setDataSource(file.absolutePath)
+                                            player.setSurface(surf)
+                                            player.prepareAsync()
+                                        }.onFailure { err ->
+                                            videoErr = err.message ?: "Cannot open video"
+                                        }
+                                    }
+                                    runCatching { mp.setSurface(surf) }
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    runCatching { mediaPlayer?.setSurface(null) }
+                                    runCatching { activeSurface?.release() }
+                                    activeSurface = null
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = NensColors.CardSurface,
+            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                val durFloat = durationMs.coerceAtLeast(1).toFloat()
+                val shownPos = if (isSeeking) seekPreviewMs else positionMs.toFloat().coerceIn(0f, durFloat)
+                Slider(
+                    value = shownPos,
+                    onValueChange = { v ->
+                        isSeeking = true
+                        seekPreviewMs = v
+                    },
+                    onValueChangeFinished = {
+                        val target = seekPreviewMs.roundToInt().coerceIn(0, durationMs.coerceAtLeast(0))
+                        runCatching { mediaPlayer?.seekTo(target) }
+                        positionMs = target
+                        isSeeking = false
+                    },
+                    valueRange = 0f..durFloat,
+                    enabled = isPrepared,
+                    colors = SliderDefaults.colors(
+                        thumbColor = NensColors.AccentCyan,
+                        activeTrackColor = NensColors.AccentCyan,
+                        inactiveTrackColor = NensColors.CardSurfaceHi,
+                    ),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NensColors.AccentCyan.copy(alpha = 0.16f),
+                            border = BorderStroke(0.75.dp, NensColors.AccentCyan.copy(alpha = 0.4f)),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val mp = mediaPlayer ?: return@IconButton
+                                    if (!isPrepared) return@IconButton
+                                    if (isPlaying) {
+                                        runCatching { mp.pause() }
+                                        isPlaying = false
+                                    } else {
+                                        if (durationMs > 0 && positionMs >= durationMs - 200) {
+                                            runCatching { mp.seekTo(0) }
+                                            positionMs = 0
+                                        }
+                                        runCatching { mp.start() }
+                                        isPlaying = true
+                                    }
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${formatDurationMs(shownPos.roundToInt())} / ${formatDurationMs(durationMs)}",
+                            style = TabularStyle,
+                            color = NensColors.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val nextMuted = !isMuted
+                            isMuted = nextMuted
+                            runCatching {
+                                mediaPlayer?.setVolume(if (nextMuted) 0f else 1f, if (nextMuted) 0f else 1f)
+                            }
+                        },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = if (isMuted) NensColors.TextMuted else NensColors.TextPrimary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class PdfRenderSession(
+    val pfd: ParcelFileDescriptor,
+    val renderer: PdfRenderer,
+    val pageCount: Int,
+    val mutex: Mutex = Mutex(),
+    val pageCache: LruCache<Int, Bitmap> = object : LruCache<Int, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
+    },
+) {
+    @Volatile
+    var closed: Boolean = false
+}
+
+@Composable
+private fun InlinePdfPreview(
+    file: File,
+    onCleanupFile: (File) -> Unit,
+) {
+    var session by remember(file) { mutableStateOf<PdfRenderSession?>(null) }
+    var openError by remember(file) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(file) {
+        val opened = withContext(Dispatchers.IO) {
+            runCatching {
+                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(pfd)
+                PdfRenderSession(pfd = pfd, renderer = renderer, pageCount = renderer.pageCount.coerceAtLeast(0))
+            }
+        }
+        opened.onSuccess { s ->
+            if (s.pageCount == 0) {
+                runCatching { s.renderer.close() }
+                runCatching { s.pfd.close() }
+                openError = "PDF has no renderable pages"
+            } else {
+                session = s
+            }
+        }.onFailure { err ->
+            openError = err.message ?: "Unable to render PDF"
+        }
+    }
+
+    DisposableEffect(file) {
+        onDispose {
+            val s = session
+            if (s != null) {
+                s.closed = true
+                s.pageCache.evictAll()
+                runCatching { s.renderer.close() }
+                runCatching { s.pfd.close() }
+            }
+            session = null
+            onCleanupFile(file)
+        }
+    }
+
+    when {
+        openError != null -> Text(
+            text = openError ?: "PDF error",
+            color = NensColors.AccentRose,
+            fontSize = 13.sp,
+        )
+        session == null -> CircularProgressIndicator(color = NensColors.AccentCyan)
+        else -> {
+            val activeSession = session!!
+            val pagerState = rememberPagerState(pageCount = { activeSession.pageCount })
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(NensColors.CardSurface),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                ) { pageIndex ->
+                    PdfPageView(
+                        session = activeSession,
+                        pageIndex = pageIndex,
+                    )
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    color = NensColors.OledBlack.copy(alpha = 0.84f),
+                    border = BorderStroke(0.75.dp, NensColors.HairlineStrong),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureAsPdf,
+                            contentDescription = null,
+                            tint = NensColors.AccentRose,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Page ${pagerState.currentPage + 1} / ${activeSession.pageCount}",
+                            style = TabularStyle,
+                            color = NensColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfPageView(
+    session: PdfRenderSession,
+    pageIndex: Int,
+) {
+    var pageBmp by remember(session, pageIndex) {
+        mutableStateOf(session.pageCache.get(pageIndex))
+    }
+
+    LaunchedEffect(session, pageIndex) {
+        if (pageBmp != null) return@LaunchedEffect
+        val rendered = withContext(Dispatchers.IO) {
+            session.mutex.withLock {
+                if (session.closed) return@withLock null
+                session.pageCache.get(pageIndex)?.let { return@withLock it }
+                runCatching {
+                    session.renderer.openPage(pageIndex).use { page ->
+                        val targetW = 1240
+                        val aspect = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
+                        val targetH = (targetW * aspect).roundToInt().coerceIn(200, 2400)
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        Canvas(bmp).drawColor(AndroidColor.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        session.pageCache.put(pageIndex, bmp)
+                        bmp
+                    }
+                }.getOrNull()
+            }
+        }
+        if (rendered != null) {
+            pageBmp = rendered
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (pageBmp != null) {
+            Image(
+                bitmap = pageBmp!!.asImageBitmap(),
+                contentDescription = "PDF page ${pageIndex + 1}",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp)),
+            )
+        } else {
+            NensShimmerBox(
+                modifier = Modifier
+                    .fillMaxWidth(0.88f)
+                    .aspectRatio(0.77f),
+                cornerRadius = 12.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OtherFileInfoCard(
+    root: String,
+    entry: PcFileEntry,
+) {
+    val ext = entry.ext.uppercase().ifBlank { "FILE" }
+    val mime = remember(entry.ext) {
+        MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(entry.ext.lowercase(Locale.US))
+            ?: "application/octet-stream"
+    }
+    val dateText = remember(entry.modifiedSec) {
+        if (entry.modifiedSec > 0L) {
+            SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(entry.modifiedSec * 1000L))
+        } else {
+            "Unknown"
+        }
+    }
+    val rootLabel = if (root == "desktop") "Desktop" else "Downloads"
+
+    NensCard(
+        modifier = Modifier.fillMaxWidth(0.92f),
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(20.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(NensColors.AccentCyan.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (ext == "TXT" || ext == "MD" || ext == "JSON") Icons.Rounded.Description else Icons.AutoMirrored.Rounded.InsertDriveFile,
+                        contentDescription = ext,
+                        tint = NensColors.AccentCyan,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entry.name,
+                        color = NensColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "$ext · $mime",
+                        color = NensColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            FileMetaRow(label = "Size", value = NetworkHelper.formatBytes(entry.size))
+            FileMetaRow(label = "Modified", value = dateText)
+            FileMetaRow(label = "PC Path", value = "/$rootLabel/${entry.relPath}")
+        }
+    }
+}
+
+@Composable
+private fun FileMetaRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = NensColors.TextMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = TabularStyle,
+            color = NensColors.TextPrimary,
+            fontSize = 12.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatDurationMs(ms: Int): String {
+    val totalSecs = (ms.coerceAtLeast(0) / 1000)
+    val hrs = totalSecs / 3600
+    val mins = (totalSecs % 3600) / 60
+    val secs = totalSecs % 60
+    return if (hrs > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format(Locale.US, "%d:%02d", mins, secs)
     }
 }
