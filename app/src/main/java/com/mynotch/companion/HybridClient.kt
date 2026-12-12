@@ -21,6 +21,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Collections
@@ -28,7 +29,9 @@ import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import android.view.Surface
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -148,6 +151,7 @@ data class ScreenHealthInfo(
     val backend: String,
     val monitors: Int,
     val activeStreams: Int,
+    val h264Supported: Boolean = false,
 )
 
 data class AppAudioSessionItem(
@@ -302,10 +306,26 @@ object HybridClient {
     const val CHUNKED_UPLOAD_SIZE_BYTES = 4 * 1024 * 1024
     const val CHUNKED_UPLOAD_THRESHOLD_BYTES = 4L * 1024L * 1024L
 
-    private const val LAN_CONNECT_TIMEOUT_MS = 400
-    private const val LAN_DISCOVER_CONNECT_TIMEOUT_MS = 500
+    private const val LAN_CONNECT_TIMEOUT_MS = 900
+    private const val LAN_DISCOVER_CONNECT_TIMEOUT_MS = 900
     private const val TAILSCALE_PROBE_TIMEOUT_MS = 1_500
     private const val CLOUDFLARE_PROBE_TIMEOUT_MS = 2_500
+
+    private val activeStreamLock = Any()
+    private val activeStreamGen = AtomicLong(0L)
+    private val activeStreamSocket = AtomicReference<Socket?>(null)
+
+    fun stopActiveScreenStream() {
+        activeStreamGen.incrementAndGet()
+        runCatching { activeStreamSocket.getAndSet(null)?.close() }
+    }
+
+    fun shortRouteTag(routeLabel: String): String = when {
+        routeLabel.contains("Wi-Fi", ignoreCase = true) || routeLabel.equals("LAN", ignoreCase = true) -> "LAN"
+        routeLabel.contains("Tailscale", ignoreCase = true) || routeLabel.equals("TS", ignoreCase = true) -> "TS"
+        routeLabel.contains("Cloudflare", ignoreCase = true) || routeLabel.equals("CF", ignoreCase = true) -> "CF"
+        else -> routeLabel.ifBlank { "NET" }
+    }
 
     @Volatile
     var strictEncryptionEnabled: Boolean = false
@@ -378,6 +398,7 @@ object HybridClient {
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val rawSock = Socket()
         rawSock.connect(InetSocketAddress(host, port), timeoutMs)
+        rawSock.tcpNoDelay = true
         rawSock.soTimeout = 45_000
         val sslSock = factory.createSocket(rawSock, host, port, true) as SSLSocket
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -423,7 +444,11 @@ object HybridClient {
         }
     }
 
-    fun connectToPc(cfg: PairedPcConfig, ctx: Context? = null): Pair<Socket, HybridEndpoint> {
+    fun connectToPc(
+        cfg: PairedPcConfig,
+        ctx: Context? = null,
+        preferLanRetry: Boolean = false,
+    ): Pair<Socket, HybridEndpoint> {
         if (ctx != null) cachedAppCtx = ctx.applicationContext
         val effectiveCtx = ctx ?: cachedAppCtx
         var effCfg = cfg
@@ -434,26 +459,34 @@ object HybridClient {
         val memRoute = lastGoodRoute.get()?.takeIf { nowElapsed - it.second < 90_000L }?.first
         val persistedRoute = effectiveCtx?.let { Prefs.getLastGoodRoute(it) }
         val recentRoute = memRoute ?: persistedRoute
+        val streamActive = activeStreamSocket.get() != null
 
         val diagNotes = mutableListOf<String>()
         var lastErr: Throwable? = null
         var triedLanDiscovery = false
         val lanIp = effCfg.pcLanIp.trim()
 
-        // 1) Local Wi-Fi IP first (400ms fast timeout, skip on cellular-only connections)
+        // 1) Local Wi-Fi IP first (900ms timeout, retry once on transient spike when LAN was recent or stream active)
         if (lanIp.isNotEmpty() && !cellularOnly) {
-            val t0 = SystemClock.elapsedRealtime()
-            val sock = Socket()
-            try {
-                sock.connect(InetSocketAddress(lanIp, effCfg.pcPort), LAN_CONNECT_TIMEOUT_MS)
-                sock.soTimeout = 45_000
-                val ep = HybridEndpoint(lanIp, effCfg.pcPort, "Local Wi-Fi", false)
-                recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
-                return sock to ep
-            } catch (t: Throwable) {
-                lastErr = t
-                diagNotes.add("LAN($lanIp:${effCfg.pcPort}): ${shortErr(t)}")
-                runCatching { sock.close() }
+            val maxLanAttempts = if (recentRoute == "Local Wi-Fi" || streamActive || preferLanRetry) 2 else 1
+            for (lanAttempt in 0 until maxLanAttempts) {
+                val t0 = SystemClock.elapsedRealtime()
+                val sock = Socket()
+                try {
+                    sock.connect(InetSocketAddress(lanIp, effCfg.pcPort), LAN_CONNECT_TIMEOUT_MS)
+                    sock.tcpNoDelay = true
+                    sock.soTimeout = 45_000
+                    val ep = HybridEndpoint(lanIp, effCfg.pcPort, "Local Wi-Fi", false)
+                    recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
+                    return sock to ep
+                } catch (t: Throwable) {
+                    lastErr = t
+                    diagNotes.add("LAN($lanIp:${effCfg.pcPort}#${lanAttempt + 1}): ${shortErr(t)}")
+                    runCatching { sock.close() }
+                    if (t !is SocketTimeoutException) {
+                        break
+                    }
+                }
             }
         } else {
             diagNotes.add(if (cellularOnly) "LAN: skipped(cellular)" else "LAN: none")
@@ -485,6 +518,7 @@ object HybridClient {
                     val sock = Socket()
                     try {
                         sock.connect(InetSocketAddress(found.lanIp, found.port), LAN_DISCOVER_CONNECT_TIMEOUT_MS)
+                        sock.tcpNoDelay = true
                         sock.soTimeout = 45_000
                         val ep = HybridEndpoint(found.lanIp, found.port, "Local Wi-Fi", false)
                         recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0, diagNotes)
@@ -532,6 +566,7 @@ object HybridClient {
                 } else {
                     Socket().apply {
                         connect(InetSocketAddress(ep.host, ep.port), timeoutMs)
+                        tcpNoDelay = true
                         soTimeout = 45_000
                     }
                 }
@@ -1640,11 +1675,128 @@ object HybridClient {
     }
 
     class TrackpadSocketClient(private val cfg: PairedPcConfig) {
-        private val lock = Any()
+        private val sockLock = Any()
+        private val queueLock = Object()
+        private val inputGen = AtomicLong(0L)
+        private val workerClosed = AtomicBoolean(false)
+
+        @Volatile
         private var sock: Socket? = null
+        @Volatile
         private var endpoint: HybridEndpoint? = null
         private var out: BufferedOutputStream? = null
         private var inp: InputStream? = null
+
+        private var pendingMoveDx = 0
+        private var pendingMoveDy = 0
+        private var pendingMoveAtMs = 0L
+        private var pendingScroll = 0
+        private var pendingScrollAtMs = 0L
+        private var pendingAbsKind: String? = null
+        private var pendingAbsNx = 0f
+        private var pendingAbsNy = 0f
+        private var pendingAbsMonitor = 0
+        private var pendingAbsAtMs = 0L
+        private val discreteQueue = ArrayDeque<Triple<Long, Long, JSONObject>>()
+
+        private val workerThread = Thread({
+            var lastMoveFlushMs = 0L
+            while (!workerClosed.get()) {
+                var jobGen = 0L
+                var jobJson: JSONObject? = null
+                var waitForPacingMs = 0L
+
+                synchronized(queueLock) {
+                    while (!workerClosed.get()) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (discreteQueue.isNotEmpty()) {
+                            val item = discreteQueue.removeFirst()
+                            if (item.first == inputGen.get()) {
+                                jobGen = item.first
+                                jobJson = item.third
+                                break
+                            }
+                            continue
+                        }
+
+                        val hasMove = pendingMoveDx != 0 || pendingMoveDy != 0
+                        val hasScroll = pendingScroll != 0
+                        val hasAbs = pendingAbsKind != null
+                        if (!hasMove && !hasScroll && !hasAbs) {
+                            runCatching { queueLock.wait() }
+                            continue
+                        }
+
+                        // Drop any queued move/scroll/abs_move older than 250ms so lagged inputs never replay
+                        if (hasMove && (now - pendingMoveAtMs) > 250L) {
+                            pendingMoveDx = 0
+                            pendingMoveDy = 0
+                            pendingMoveAtMs = 0L
+                        }
+                        if (hasScroll && (now - pendingScrollAtMs) > 250L) {
+                            pendingScroll = 0
+                            pendingScrollAtMs = 0L
+                        }
+                        if (hasAbs && (now - pendingAbsAtMs) > 250L) {
+                            pendingAbsKind = null
+                            pendingAbsAtMs = 0L
+                        }
+
+                        val activeMove = pendingMoveDx != 0 || pendingMoveDy != 0
+                        val activeScroll = pendingScroll != 0
+                        val activeAbs = pendingAbsKind != null
+                        if (!activeMove && !activeScroll && !activeAbs) {
+                            continue
+                        }
+
+                        val sinceLastFlush = now - lastMoveFlushMs
+                        if (sinceLastFlush < 14L) {
+                            waitForPacingMs = 14L - sinceLastFlush
+                            runCatching { queueLock.wait(waitForPacingMs) }
+                            continue
+                        }
+
+                        jobGen = inputGen.get()
+                        if (activeAbs) {
+                            val kind = pendingAbsKind!!
+                            val u = pendingAbsNx.coerceIn(0f, 1f).toDouble()
+                            val v = pendingAbsNy.coerceIn(0f, 1f).toDouble()
+                            val mon = pendingAbsMonitor
+                            pendingAbsKind = null
+                            jobJson = JSONObject()
+                                .put("type", kind)
+                                .put("nx", u)
+                                .put("ny", v)
+                                .put("x", u)
+                                .put("y", v)
+                                .put("monitor", mon)
+                        } else if (activeMove) {
+                            val dx = pendingMoveDx
+                            val dy = pendingMoveDy
+                            pendingMoveDx = 0
+                            pendingMoveDy = 0
+                            jobJson = JSONObject().put("type", "move").put("dx", dx).put("dy", dy)
+                        } else {
+                            val sc = pendingScroll
+                            pendingScroll = 0
+                            jobJson = JSONObject().put("type", "scroll").put("dy", sc)
+                        }
+                        lastMoveFlushMs = SystemClock.elapsedRealtime()
+                        break
+                    }
+                }
+
+                val payload = jobJson ?: continue
+                if (workerClosed.get() || inputGen.get() != jobGen) continue
+                sendInputJson(payload, jobGen)
+            }
+        }, "NensTrackpadTx").apply {
+            isDaemon = true
+            start()
+        }
+
+        fun currentRouteTag(): String =
+            shortRouteTag(endpoint?.routeLabel ?: lastConnectedRoute)
 
         private fun ensureConnected(): Pair<BufferedOutputStream, HybridEndpoint> {
             val curOut = out
@@ -1653,9 +1805,9 @@ object HybridClient {
             if (curOut != null && curEp != null && curSock != null && !curSock.isClosed) {
                 return curOut to curEp
             }
-            val (s, ep) = connectToPc(cfg)
+            val (s, ep) = connectToPc(cfg, preferLanRetry = true)
             s.tcpNoDelay = true
-            s.soTimeout = 4_000
+            s.soTimeout = 2_500
             val bos = BufferedOutputStream(s.getOutputStream(), 8_192)
             sock = s
             endpoint = ep
@@ -1664,13 +1816,19 @@ object HybridClient {
             return bos to ep
         }
 
-        private fun sendInputJson(json: JSONObject): Boolean {
-            synchronized(lock) {
+        private fun sendInputJson(json: JSONObject, expectedGen: Long): Boolean {
+            synchronized(sockLock) {
+                if (inputGen.get() != expectedGen || workerClosed.get()) return false
                 val plainBody = json.toString().toByteArray(Charsets.UTF_8)
                 val key = CryptoHelper.deriveKey(cfg.token)
                 for (attempt in 0..1) {
+                    if (inputGen.get() != expectedGen || workerClosed.get()) return false
                     try {
                         val (bos, ep) = ensureConnected()
+                        if (inputGen.get() != expectedGen || workerClosed.get()) {
+                            closeLocked()
+                            return false
+                        }
                         val tsSecs = CryptoHelper.currentUnixSecs()
                         val aad = CryptoHelper.buildV2Aad("POST", "/remote/input", tsSecs)
                         val (nonce, wireBody) = CryptoHelper.encryptWithAad(key, plainBody, aad)
@@ -1693,7 +1851,7 @@ object HybridClient {
                         return true
                     } catch (_: Throwable) {
                         closeLocked()
-                        if (attempt == 1) return false
+                        if (attempt == 1 || inputGen.get() != expectedGen) return false
                     }
                 }
                 return false
@@ -1742,22 +1900,54 @@ object HybridClient {
 
         private fun colIndex(line: String): Int = line.indexOf(':') + 1
 
-        fun sendMove(dx: Int, dy: Int): Boolean =
-            sendInputJson(JSONObject().put("type", "move").put("dx", dx).put("dy", dy))
+        private fun enqueueDiscrete(json: JSONObject): Boolean {
+            if (workerClosed.get()) return false
+            synchronized(queueLock) {
+                if (discreteQueue.size >= 24) {
+                    discreteQueue.removeFirst()
+                }
+                discreteQueue.addLast(Triple(inputGen.get(), SystemClock.elapsedRealtime(), json))
+                queueLock.notifyAll()
+            }
+            return true
+        }
+
+        fun sendMove(dx: Int, dy: Int): Boolean {
+            if (workerClosed.get() || (dx == 0 && dy == 0)) return false
+            synchronized(queueLock) {
+                pendingMoveDx = (pendingMoveDx + dx).coerceIn(-1200, 1200)
+                pendingMoveDy = (pendingMoveDy + dy).coerceIn(-1200, 1200)
+                pendingMoveAtMs = SystemClock.elapsedRealtime()
+                queueLock.notifyAll()
+            }
+            return true
+        }
 
         fun sendClick(button: String): Boolean =
-            sendInputJson(JSONObject().put("type", "click").put("button", button))
+            enqueueDiscrete(JSONObject().put("type", "click").put("button", button))
 
         fun sendMouseDown(button: String = "left"): Boolean =
-            sendInputJson(JSONObject().put("type", "mouse_down").put("button", button))
+            enqueueDiscrete(JSONObject().put("type", "mouse_down").put("button", button))
 
         fun sendMouseUp(button: String = "left"): Boolean =
-            sendInputJson(JSONObject().put("type", "mouse_up").put("button", button))
+            enqueueDiscrete(JSONObject().put("type", "mouse_up").put("button", button))
 
         fun sendAbsTouch(kind: String, nx: Float, ny: Float, monitor: Int = 0): Boolean {
+            if (workerClosed.get()) return false
+            if (kind == "abs_move") {
+                synchronized(queueLock) {
+                    pendingAbsKind = kind
+                    pendingAbsNx = nx.coerceIn(0f, 1f)
+                    pendingAbsNy = ny.coerceIn(0f, 1f)
+                    pendingAbsMonitor = monitor
+                    pendingAbsAtMs = SystemClock.elapsedRealtime()
+                    queueLock.notifyAll()
+                }
+                return true
+            }
             val u = nx.coerceIn(0f, 1f).toDouble()
             val v = ny.coerceIn(0f, 1f).toDouble()
-            return sendInputJson(
+            return enqueueDiscrete(
                 JSONObject()
                     .put("type", kind)
                     .put("nx", u)
@@ -1768,17 +1958,41 @@ object HybridClient {
             )
         }
 
-        fun sendScroll(dy: Int): Boolean =
-            sendInputJson(JSONObject().put("type", "scroll").put("dy", dy))
+        fun sendScroll(dy: Int): Boolean {
+            if (workerClosed.get() || dy == 0) return false
+            synchronized(queueLock) {
+                pendingScroll = (pendingScroll + dy).coerceIn(-2400, 2400)
+                pendingScrollAtMs = SystemClock.elapsedRealtime()
+                queueLock.notifyAll()
+            }
+            return true
+        }
 
         fun sendKey(key: String): Boolean =
-            sendInputJson(JSONObject().put("type", "key").put("key", key))
+            enqueueDiscrete(JSONObject().put("type", "key").put("key", key))
 
         fun sendCombo(combo: String): Boolean =
-            sendInputJson(JSONObject().put("type", "combo").put("combo", combo))
+            enqueueDiscrete(JSONObject().put("type", "combo").put("combo", combo))
 
         fun sendText(text: String): Boolean =
-            sendInputJson(JSONObject().put("type", "text").put("text", text))
+            enqueueDiscrete(JSONObject().put("type", "text").put("text", text))
+
+        fun cancelPendingAndClose() {
+            inputGen.incrementAndGet()
+            synchronized(queueLock) {
+                pendingMoveDx = 0
+                pendingMoveDy = 0
+                pendingMoveAtMs = 0L
+                pendingScroll = 0
+                pendingScrollAtMs = 0L
+                pendingAbsKind = null
+                pendingAbsAtMs = 0L
+                discreteQueue.clear()
+                queueLock.notifyAll()
+            }
+            runCatching { sock?.close() }
+            synchronized(sockLock) { closeLocked() }
+        }
 
         private fun closeLocked() {
             runCatching { sock?.close() }
@@ -1789,7 +2003,9 @@ object HybridClient {
         }
 
         fun close() {
-            synchronized(lock) { closeLocked() }
+            workerClosed.set(true)
+            cancelPendingAndClose()
+            workerThread.interrupt()
         }
     }
 
@@ -2402,46 +2618,44 @@ object HybridClient {
             backend = o.optString("backend", "Unknown"),
             monitors = o.optInt("monitors", 1),
             activeStreams = o.optInt("active_streams", 0),
+            h264Supported = o.optBoolean("h264_supported", false),
         )
     }
 
-    fun streamMjpegScreen(
+    private fun openScreenStreamHttp(
         cfg: PairedPcConfig,
-        monitorIndex: Int,
-        quality: Int,
-        fps: Int,
+        pathOnly: String,
+        queryBuilder: (HybridEndpoint) -> String,
         stopFlag: AtomicBoolean,
-        activeSocketRef: AtomicReference<Socket?>? = null,
-        widthPx: Int = 960,
-        onFrame: (Bitmap) -> Unit,
-        onError: (String) -> Unit,
-    ) {
+        myGlobalGen: Long,
+        activeSocketRef: AtomicReference<Socket?>?,
+    ): Triple<Socket, String, Pair<String, InputStream>>? {
         var sock: Socket? = null
         try {
             var wantStreamEnc = peerStreamEncSupported || strictEncryptionEnabled
             val encKey = CryptoHelper.deriveKey(cfg.token)
-            val path = "/remote/screen?monitor=$monitorIndex&quality=${quality.coerceIn(25, 92)}&fps=${fps.coerceIn(3, 30)}&w=${widthPx.coerceIn(320, 1920)}"
 
-            var initHdr = ""
-            var rawInp: InputStream? = null
-            var streamRoute = ""
             for (attempt in 0..1) {
-                val (s, ep) = connectToPc(cfg)
+                if (stopFlag.get() || activeStreamGen.get() != myGlobalGen) return null
+                val (s, ep) = connectToPc(cfg, preferLanRetry = true)
                 sock = s
-                streamRoute = ep.routeLabel
-                activeSocketRef?.set(s)
-                if (stopFlag.get()) {
+                s.tcpNoDelay = true
+                if (stopFlag.get() || activeStreamGen.get() != myGlobalGen) {
                     runCatching { s.close() }
-                    return
+                    return null
                 }
+                activeStreamSocket.set(s)
+                activeSocketRef?.set(s)
                 s.soTimeout = 15_000
+
+                val fullPath = queryBuilder(ep)
                 val hdr = buildString {
-                    append("GET $path HTTP/1.1\r\n")
+                    append("GET $fullPath HTTP/1.1\r\n")
                     append("Host: ${ep.hostHeader()}\r\n")
                     append("Authorization: Bearer ${cfg.token}\r\n")
                     if (wantStreamEnc) {
                         val ts = CryptoHelper.currentUnixSecs()
-                        val aad = CryptoHelper.buildV2Aad("GET", "/remote/screen", ts)
+                        val aad = CryptoHelper.buildV2Aad("GET", pathOnly, ts)
                         val (nonce, _) = CryptoHelper.encryptWithAad(encKey, ByteArray(0), aad)
                         append("X-Nens-Stream-Enc: ${CryptoHelper.STREAM_ENC_HEADER_VALUE}\r\n")
                         append("X-Nens-Enc: aes256gcm-v2\r\n")
@@ -2460,33 +2674,222 @@ object HybridClient {
                 if (code == 426 && !wantStreamEnc && attempt == 0) {
                     peerStreamEncSupported = true
                     wantStreamEnc = true
+                    activeStreamSocket.compareAndSet(s, null)
+                    activeSocketRef?.compareAndSet(s, null)
                     runCatching { s.close() }
                     sock = null
                     continue
                 }
+                if (code == 404) {
+                    runCatching { s.close() }
+                    throw ScreenEndpointNotFoundException("HTTP 404 on $pathOnly")
+                }
                 if (code != 200) {
                     error("Stream rejected: ${hdrBlock.lineSequence().firstOrNull().orEmpty()}")
                 }
-                initHdr = hdrBlock
-                rawInp = bufInp
-                break
+                val respChunked = CryptoHelper.headerHasChunkedStreamEnc(hdrBlock)
+                if (respChunked) peerStreamEncSupported = true
+                if (strictEncryptionEnabled && !respChunked) {
+                    error("Strict AES-256-GCM chunked stream required for screen stream")
+                }
+                val httpUnwrapped = unwrapHttpStream(hdrBlock, bufInp)
+                val inp: InputStream = if (respChunked) {
+                    CryptoHelper.ChunkedAesGcmInputStream(httpUnwrapped, encKey)
+                } else {
+                    httpUnwrapped
+                }
+                NensLog.i(
+                    "ScreenStream",
+                    "Started $pathOnly via ${ep.routeLabel} (gen=$myGlobalGen, aesChunked=$respChunked)",
+                )
+                return Triple(s, ep.routeLabel, hdrBlock to inp)
             }
-            val respStream = rawInp ?: error("No stream response")
-            val respChunked = CryptoHelper.headerHasChunkedStreamEnc(initHdr)
-            val httpChunked = headerHasHttpChunkedTransferEncoding(initHdr)
-            if (respChunked) peerStreamEncSupported = true
-            if (strictEncryptionEnabled && !respChunked) {
-                error("Strict AES-256-GCM chunked stream required for screen stream")
+            return null
+        } catch (t: Throwable) {
+            activeStreamSocket.compareAndSet(sock, null)
+            activeSocketRef?.compareAndSet(sock, null)
+            runCatching { sock?.close() }
+            throw t
+        }
+    }
+
+    private class ScreenEndpointNotFoundException(msg: String) : IOException(msg)
+
+    fun streamScreenSmart(
+        cfg: PairedPcConfig,
+        monitorIndex: Int,
+        sharpQuality: Boolean,
+        preferMjpeg: Boolean,
+        stopFlag: AtomicBoolean,
+        activeSocketRef: AtomicReference<Socket?>? = null,
+        surfaceProvider: () -> Surface?,
+        onVideoSize: (width: Int, height: Int) -> Unit,
+        onCodecMode: (isH264: Boolean, routeShort: String, fps: Int) -> Unit,
+        onMjpegFrame: (Bitmap) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val myGlobalGen: Long
+        synchronized(activeStreamLock) {
+            myGlobalGen = activeStreamGen.incrementAndGet()
+            runCatching { activeStreamSocket.getAndSet(null)?.close() }
+        }
+
+        if (!preferMjpeg) {
+            var firstH264Rendered = false
+            var sock: Socket? = null
+            try {
+                val opened = openScreenStreamHttp(
+                    cfg = cfg,
+                    pathOnly = "/remote/screen/h264",
+                    queryBuilder = { ep ->
+                        val isCf = ep.routeLabel.contains("Cloudflare", ignoreCase = true)
+                        val isTs = ep.routeLabel.contains("Tailscale", ignoreCase = true)
+                        val maxFps = when {
+                            isCf -> 15
+                            isTs -> 30
+                            sharpQuality -> 30
+                            else -> 60
+                        }
+                        val widthPx = when {
+                            isCf -> 854
+                            isTs -> if (sharpQuality) 1280 else 960
+                            sharpQuality -> 1440
+                            else -> 960
+                        }
+                        val bitrate = when {
+                            isCf -> 800_000
+                            isTs -> 2_500_000
+                            sharpQuality -> 6_000_000
+                            else -> 4_000_000
+                        }
+                        "/remote/screen/h264?monitor=$monitorIndex&w=$widthPx&max_fps=$maxFps&bitrate=$bitrate"
+                    },
+                    stopFlag = stopFlag,
+                    myGlobalGen = myGlobalGen,
+                    activeSocketRef = activeSocketRef,
+                ) ?: return
+                sock = opened.first
+                val routeShort = shortRouteTag(opened.second)
+                val inp = opened.third.second
+                val initialFps = if (routeShort == "CF") 15 else if (sharpQuality || routeShort == "TS") 30 else 60
+                onCodecMode(true, routeShort, initialFps)
+
+                H264StreamDecoder.decodeStream(
+                    inp = inp,
+                    surfaceProvider = surfaceProvider,
+                    stopFlag = stopFlag,
+                    isStillActive = { activeStreamGen.get() == myGlobalGen },
+                    onVideoSize = onVideoSize,
+                    onStats = { curFps -> onCodecMode(true, routeShort, curFps) },
+                    onFirstFrame = { firstH264Rendered = true },
+                )
+                return
+            } catch (t: Throwable) {
+                activeStreamSocket.compareAndSet(sock, null)
+                activeSocketRef?.compareAndSet(sock, null)
+                runCatching { sock?.close() }
+                if (stopFlag.get() || activeStreamGen.get() != myGlobalGen) return
+                if (firstH264Rendered) {
+                    NensLog.e("ScreenStream", "H.264 stream error", t)
+                    onError(t.message ?: "H.264 stream closed")
+                    return
+                }
+                NensLog.w("ScreenStream", "H.264 unavailable/failed before first frame; falling back to MJPEG: ${t.message}")
+            } finally {
+                activeStreamSocket.compareAndSet(sock, null)
+                activeSocketRef?.compareAndSet(sock, null)
+                runCatching { sock?.close() }
             }
-            NensLog.i("ScreenStream", "Started via $streamRoute (aesChunked=$respChunked, httpChunked=$httpChunked)")
-            val httpUnwrapped = unwrapHttpStream(initHdr, respStream)
-            val inp: InputStream = if (respChunked) {
-                CryptoHelper.ChunkedAesGcmInputStream(httpUnwrapped, encKey)
-            } else {
-                httpUnwrapped
-            }
+        }
+
+        if (stopFlag.get() || activeStreamGen.get() != myGlobalGen) return
+        val mjpegQ = if (sharpQuality) 82 else 45
+        val mjpegFps = if (sharpQuality) 15 else 22
+        val mjpegW = if (sharpQuality) 1440 else 854
+        streamMjpegScreenInternal(
+            cfg = cfg,
+            monitorIndex = monitorIndex,
+            quality = mjpegQ,
+            fps = mjpegFps,
+            widthPx = mjpegW,
+            stopFlag = stopFlag,
+            myGlobalGen = myGlobalGen,
+            activeSocketRef = activeSocketRef,
+            onRouteConnected = { routeShort, effFps -> onCodecMode(false, routeShort, effFps) },
+            onFrame = onMjpegFrame,
+            onError = onError,
+        )
+    }
+
+    fun streamMjpegScreen(
+        cfg: PairedPcConfig,
+        monitorIndex: Int,
+        quality: Int,
+        fps: Int,
+        stopFlag: AtomicBoolean,
+        activeSocketRef: AtomicReference<Socket?>? = null,
+        widthPx: Int = 960,
+        onFrame: (Bitmap) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val myGlobalGen: Long
+        synchronized(activeStreamLock) {
+            myGlobalGen = activeStreamGen.incrementAndGet()
+            runCatching { activeStreamSocket.getAndSet(null)?.close() }
+        }
+        streamMjpegScreenInternal(
+            cfg = cfg,
+            monitorIndex = monitorIndex,
+            quality = quality,
+            fps = fps,
+            widthPx = widthPx,
+            stopFlag = stopFlag,
+            myGlobalGen = myGlobalGen,
+            activeSocketRef = activeSocketRef,
+            onRouteConnected = null,
+            onFrame = onFrame,
+            onError = onError,
+        )
+    }
+
+    private fun streamMjpegScreenInternal(
+        cfg: PairedPcConfig,
+        monitorIndex: Int,
+        quality: Int,
+        fps: Int,
+        widthPx: Int,
+        stopFlag: AtomicBoolean,
+        myGlobalGen: Long,
+        activeSocketRef: AtomicReference<Socket?>?,
+        onRouteConnected: ((routeShort: String, effFps: Int) -> Unit)?,
+        onFrame: (Bitmap) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        var sock: Socket? = null
+        try {
+            var effFpsFinal = fps.coerceIn(3, 24)
+            val opened = openScreenStreamHttp(
+                cfg = cfg,
+                pathOnly = "/remote/screen",
+                queryBuilder = { ep ->
+                    val isCf = ep.routeLabel.contains("Cloudflare", ignoreCase = true)
+                    val effFps = if (isCf) minOf(fps, 12).coerceIn(3, 15) else fps.coerceIn(3, 24)
+                    val effQ = if (isCf) minOf(quality, 55).coerceIn(25, 92) else quality.coerceIn(25, 92)
+                    val effW = if (isCf) minOf(widthPx, 854).coerceIn(320, 1920) else widthPx.coerceIn(320, 1920)
+                    effFpsFinal = effFps
+                    "/remote/screen?monitor=$monitorIndex&quality=$effQ&fps=$effFps&w=$effW"
+                },
+                stopFlag = stopFlag,
+                myGlobalGen = myGlobalGen,
+                activeSocketRef = activeSocketRef,
+            ) ?: return
+            sock = opened.first
+            val routeShort = shortRouteTag(opened.second)
+            onRouteConnected?.invoke(routeShort, effFpsFinal)
+            val inp = opened.third.second
+
             val jpegBuf = ByteArrayOutputStream(131_072)
-            while (!stopFlag.get()) {
+            while (!stopFlag.get() && activeStreamGen.get() == myGlobalGen) {
                 val partHdr = readHeaderBlock(inp) ?: break
                 var len = 0
                 for (line in partHdr.lines()) {
@@ -2499,7 +2902,7 @@ object HybridClient {
                 jpegBuf.reset()
                 val tmp = ByteArray(16_384)
                 var rem = len
-                while (rem > 0 && !stopFlag.get()) {
+                while (rem > 0 && !stopFlag.get() && activeStreamGen.get() == myGlobalGen) {
                     val n = inp.read(tmp, 0, minOf(tmp.size, rem))
                     if (n <= 0) {
                         rem = -1
@@ -2516,11 +2919,12 @@ object HybridClient {
                 }
             }
         } catch (t: Throwable) {
-            if (!stopFlag.get()) {
+            if (!stopFlag.get() && activeStreamGen.get() == myGlobalGen) {
                 NensLog.e("ScreenStream", "Stream error", t)
                 onError(t.message ?: "Screen stream closed")
             }
         } finally {
+            activeStreamSocket.compareAndSet(sock, null)
             activeSocketRef?.compareAndSet(sock, null)
             runCatching { sock?.close() }
         }

@@ -31,6 +31,7 @@ data class CompanionSettingsState(
     val trackpadSensitivity: Float = 1.65f,
     val directTouch: Boolean = false,
     val streamSharp: Boolean = false,
+    val streamPreferMjpeg: Boolean = false,
     val appLanguage: String = "en",
 )
 

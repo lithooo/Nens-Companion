@@ -318,17 +318,23 @@ class MainActivity : AppCompatActivity() {
                                 onRefreshMonitors = ::loadMonitors,
                                 onToggleSharp = { sharp ->
                                     Prefs.setStreamSharpMode(this@MainActivity, sharp)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
+                                },
+                                onTogglePreferMjpeg = { preferMjpeg ->
+                                    Prefs.setStreamPreferMjpeg(this@MainActivity, preferMjpeg)
+                                    refreshStateFromPrefs()
                                 },
                                 onToggleDirectTouch = { direct ->
                                     Prefs.setDirectTouchMode(this@MainActivity, direct)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onSensitivityChange = { sens ->
                                     Prefs.setTrackpadSensitivity(this@MainActivity, sens)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onOpenFullscreen = { startScreen, monIdx ->
+                                    HybridClient.stopActiveScreenStream()
+                                    tpSocket?.cancelPendingAndClose()
                                     startActivity(
                                         Intent(this@MainActivity, TrackpadActivity::class.java)
                                             .putExtra("start_screen", startScreen)
@@ -449,7 +455,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        tpSocket?.cancelPendingAndClose()
+        super.onPause()
+    }
+
     override fun onStop() {
+        tpSocket?.cancelPendingAndClose()
         mainHandler.removeCallbacks(heartbeatRunnable)
         mainHandler.removeCallbacks(statsPollRunnable)
         unregisterMainNetworkWatcher()
@@ -474,7 +486,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onTabSelected(idx: Int) {
+        val prev = activeTabFlow.value
         activeTabFlow.value = idx
+        if (prev == 2 && idx != 2) {
+            tpSocket?.cancelPendingAndClose()
+            HybridClient.stopActiveScreenStream()
+        }
         if (idx == 1) {
             refreshRemoteStatus()
             refreshSystemStats()
@@ -558,6 +575,7 @@ class MainActivity : AppCompatActivity() {
                     trackpadSensitivity = Prefs.getTrackpadSensitivity(this),
                     directTouch = Prefs.isDirectTouchMode(this),
                     streamSharp = Prefs.isStreamSharpMode(this),
+                    streamPreferMjpeg = Prefs.isStreamPreferMjpeg(this),
                     appLanguage = Prefs.getAppLanguage(this),
                 ),
             )
@@ -1333,7 +1351,7 @@ class MainActivity : AppCompatActivity() {
                     5 -> {
                         val h = HybridClient.checkScreenHealth(cfg)
                         val mons = HybridClient.fetchMonitors(cfg)
-                        "Screen Health: ok=${h.ok} · backend=${h.backend} · ${mons.size} monitor(s), ${h.activeStreams} stream(s)"
+                        "Screen Health: ok=${h.ok} · backend=${h.backend} · h264=${h.h264Supported} · ${mons.size} monitor(s), ${h.activeStreams} stream(s)"
                     }
                     else -> {
                         HybridClient.sendPhoneNotificationToPc(

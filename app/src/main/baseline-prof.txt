@@ -1,4 +1,4 @@
-# Nens Companion ART Baseline Profile (v4.5.0)
+# Nens Companion ART Baseline Profile (v4.6.0)
 # Covers cold startup, Compose OLED UI (120Hz), networking/AES-GCM, secondary screens, and background sync.
 
 # --- Core Startup & Service ---
@@ -60,6 +60,11 @@ Lcom/mynotch/companion/TrackpadActivity;
 Lcom/mynotch/companion/TrackpadActivity$**;
 HSPLcom/mynotch/companion/TrackpadActivity;->**(**)**
 HSPLcom/mynotch/companion/TrackpadActivity$**->**(**)**
+
+Lcom/mynotch/companion/H264StreamDecoder;
+Lcom/mynotch/companion/H264StreamDecoder$**;
+HSPLcom/mynotch/companion/H264StreamDecoder;->**(**)**
+HSPLcom/mynotch/companion/H264StreamDecoder$**->**(**)**
 
 Lcom/mynotch/companion/DragHaloOverlayView;
 HSPLcom/mynotch/companion/DragHaloOverlayView;->**(**)**

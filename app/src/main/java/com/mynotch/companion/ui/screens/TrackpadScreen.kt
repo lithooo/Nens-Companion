@@ -3,11 +3,15 @@ package com.mynotch.companion.ui.screens
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -92,6 +96,7 @@ fun TrackpadScreen(
     ensureSocket: () -> HybridClient.TrackpadSocketClient?,
     onRefreshMonitors: () -> Unit,
     onToggleSharp: (Boolean) -> Unit,
+    onTogglePreferMjpeg: (Boolean) -> Unit,
     onToggleDirectTouch: (Boolean) -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onOpenFullscreen: (startScreen: Boolean, monitorIdx: Int) -> Unit,
@@ -104,18 +109,59 @@ fun TrackpadScreen(
     var monitorIdx by remember { mutableIntStateOf(0) }
     var directTouch by remember(state.settings.directTouch) { mutableStateOf(state.settings.directTouch) }
     var sharpQuality by remember(state.settings.streamSharp) { mutableStateOf(state.settings.streamSharp) }
+    var preferMjpeg by remember(state.settings.streamPreferMjpeg) { mutableStateOf(state.settings.streamPreferMjpeg) }
     var sensFloat by remember(state.settings.trackpadSensitivity) { mutableFloatStateOf(state.settings.trackpadSensitivity) }
     var kbController by remember { mutableStateOf<NetworkHelper.RemoteKeyboardController?>(null) }
+
+    var usingH264 by remember { mutableStateOf(!preferMjpeg) }
+    var hudRouteTag by remember { mutableStateOf(HybridClient.shortRouteTag(HybridClient.lastConnectedRoute)) }
+    var hudCodecLabel by remember { mutableStateOf(if (preferMjpeg) "MJPEG" else "H.264") }
+    var hudFps by remember { mutableIntStateOf(if (sharpQuality) 30 else 60) }
+    var videoW by remember { mutableIntStateOf(0) }
+    var videoH by remember { mutableIntStateOf(0) }
 
     val streamStop = remember { AtomicBoolean(true) }
     val streamGen = remember { AtomicLong(0L) }
     val streamSockRef = remember { AtomicReference<Socket?>(null) }
+    val videoSurfaceRef = remember { AtomicReference<Surface?>(null) }
+    val screenTexRef = remember { mutableStateOf<TextureView?>(null) }
     val screenImgRef = remember { mutableStateOf<ImageView?>(null) }
     val hintTvRef = remember { mutableStateOf<TextView?>(null) }
+
+    fun updateTextureTransform() {
+        val tex = screenTexRef.value ?: return
+        val vw = tex.width.toFloat()
+        val vh = tex.height.toFloat()
+        val bw = videoW.toFloat()
+        val bh = videoH.toFloat()
+        if (vw <= 1f || vh <= 1f || bw <= 1f || bh <= 1f) return
+        val sc = minOf(vw / bw, vh / bh)
+        val scaledW = bw * sc
+        val scaledH = bh * sc
+        val m = Matrix()
+        m.postScale(scaledW / vw, scaledH / vh)
+        m.postTranslate((vw - scaledW) * 0.5f, (vh - scaledH) * 0.5f)
+        tex.setTransform(m)
+    }
+
+    fun syncSurfaceViews(active: Boolean, h264: Boolean) {
+        screenTexRef.value?.visibility = if (active && h264) View.VISIBLE else View.GONE
+        screenImgRef.value?.visibility = if (active && !h264) View.VISIBLE else View.GONE
+        if (!active) {
+            hintTvRef.value?.let {
+                it.text = "1-Finger Move / Tap\nDouble-Tap & Hold Drag · 2-Finger Scroll"
+                it.visibility = View.VISIBLE
+            }
+        }
+        if (active && h264) {
+            updateTextureTransform()
+        }
+    }
 
     fun stopStream() {
         streamGen.incrementAndGet()
         streamStop.set(true)
+        HybridClient.stopActiveScreenStream()
         runCatching { streamSockRef.getAndSet(null)?.close() }
     }
 
@@ -124,30 +170,55 @@ fun TrackpadScreen(
         stopStream()
         val myGen = streamGen.incrementAndGet()
         streamStop.set(false)
+        usingH264 = !preferMjpeg
+        hudCodecLabel = if (preferMjpeg) "MJPEG" else "H.264"
+        syncSurfaceViews(active = true, h264 = usingH264)
         hintTvRef.value?.let {
             it.text = "Connecting live PC screen..."
             it.visibility = View.VISIBLE
         }
-        screenImgRef.value?.visibility = View.VISIBLE
 
-        val q = if (sharpQuality) 82 else 45
-        val fps = if (sharpQuality) 15 else 22
-        val widthPx = if (sharpQuality) 1440 else 854
-
+        val sharp = sharpQuality
+        val mjpegOnly = preferMjpeg
+        val mon = monitorIdx
         thread(start = true, isDaemon = true, name = "NensComposeInlineStream") {
-            HybridClient.streamMjpegScreen(
+            HybridClient.streamScreenSmart(
                 cfg = cfg,
-                monitorIndex = monitorIdx,
-                quality = q,
-                fps = fps,
+                monitorIndex = mon,
+                sharpQuality = sharp,
+                preferMjpeg = mjpegOnly,
                 stopFlag = streamStop,
                 activeSocketRef = streamSockRef,
-                widthPx = widthPx,
-                onFrame = { bmp: Bitmap ->
+                surfaceProvider = { videoSurfaceRef.get() },
+                onVideoSize = { vw, vh ->
                     handler.post {
                         if (streamGen.get() == myGen && !streamStop.get()) {
+                            videoW = vw
+                            videoH = vh
+                            usingH264 = true
+                            hintTvRef.value?.visibility = View.GONE
+                            syncSurfaceViews(active = true, h264 = true)
+                        }
+                    }
+                },
+                onCodecMode = { isH264, routeShort, fps ->
+                    handler.post {
+                        if (streamGen.get() == myGen && !streamStop.get()) {
+                            usingH264 = isH264
+                            hudRouteTag = routeShort
+                            hudCodecLabel = if (isH264) "H.264" else "MJPEG"
+                            hudFps = fps
+                            syncSurfaceViews(active = true, h264 = isH264)
+                        }
+                    }
+                },
+                onMjpegFrame = { bmp: Bitmap ->
+                    handler.post {
+                        if (streamGen.get() == myGen && !streamStop.get()) {
+                            usingH264 = false
                             screenImgRef.value?.setImageBitmap(bmp)
                             hintTvRef.value?.visibility = View.GONE
+                            syncSurfaceViews(active = true, h264 = false)
                         }
                     }
                 },
@@ -165,15 +236,21 @@ fun TrackpadScreen(
         }
     }
 
-    DisposableEffect(isActiveTab, screenOn, monitorIdx, sharpQuality) {
-        if (!isActiveTab && screenOn) {
-            screenOn = false
+    DisposableEffect(isActiveTab, screenOn, monitorIdx, sharpQuality, preferMjpeg) {
+        if (!isActiveTab) {
+            if (screenOn) screenOn = false
             stopStream()
-        } else if (isActiveTab && screenOn) {
+            ensureSocket()?.cancelPendingAndClose()
+            syncSurfaceViews(active = false, h264 = usingH264)
+        } else if (screenOn) {
             startStream()
+        } else {
+            stopStream()
+            syncSurfaceViews(active = false, h264 = usingH264)
         }
         onDispose {
             stopStream()
+            ensureSocket()?.cancelPendingAndClose()
         }
     }
 
@@ -204,20 +281,20 @@ fun TrackpadScreen(
                     letterSpacing = (-0.5).sp,
                 )
                 Text(
-                    text = "Double-tap hold drag · 2-finger scroll & right-click",
-                    color = NensColors.TextSecondary,
+                    text = if (screenOn) "$hudRouteTag · $hudCodecLabel · $hudFps FPS" else "Double-tap hold drag · 2-finger scroll & right-click",
+                    style = TabularStyle,
+                    color = if (screenOn) NensColors.AccentEmerald else NensColors.TextSecondary,
                     fontSize = 12.sp,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Button(
                 onClick = {
                     val wasOn = screenOn
-                    if (wasOn) {
-                        screenOn = false
-                        stopStream()
-                    }
+                    screenOn = false
+                    stopStream()
+                    ensureSocket()?.cancelPendingAndClose()
                     onOpenFullscreen(wasOn, monitorIdx)
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -255,16 +332,9 @@ fun TrackpadScreen(
                 onClick = {
                     if (screenOn) {
                         screenOn = false
-                        stopStream()
                         screenImgRef.value?.setImageBitmap(null)
-                        screenImgRef.value?.visibility = View.GONE
-                        hintTvRef.value?.let {
-                            it.text = "1-Finger Move / Tap\nDouble-Tap & Hold Drag · 2-Finger Scroll"
-                            it.visibility = View.VISIBLE
-                        }
                     } else {
                         screenOn = true
-                        startStream()
                     }
                 },
             )
@@ -275,7 +345,15 @@ fun TrackpadScreen(
                 onClick = {
                     sharpQuality = !sharpQuality
                     onToggleSharp(sharpQuality)
-                    if (screenOn) startStream()
+                },
+            )
+            NensPillChip(
+                label = if (preferMjpeg) "MJPEG" else "Auto (H.264)",
+                selected = !preferMjpeg,
+                accent = NensColors.AccentCyan,
+                onClick = {
+                    preferMjpeg = !preferMjpeg
+                    onTogglePreferMjpeg(preferMjpeg)
                 },
             )
             NensPillChip(
@@ -296,7 +374,6 @@ fun TrackpadScreen(
                         onRefreshMonitors()
                     } else {
                         monitorIdx = (monitorIdx + 1) % monCount
-                        if (screenOn) startStream()
                     }
                 },
             )
@@ -335,6 +412,25 @@ fun TrackpadScreen(
                 factory = { viewCtx ->
                     val dp = viewCtx.resources.displayMetrics.density
                     val surface = FrameLayout(viewCtx)
+                    val tex = TextureView(viewCtx).apply {
+                        isOpaque = false
+                        visibility = View.GONE
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                videoSurfaceRef.getAndSet(Surface(st))?.release()
+                                updateTextureTransform()
+                            }
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                updateTextureTransform()
+                            }
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                videoSurfaceRef.getAndSet(null)?.release()
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                        }
+                        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateTextureTransform() }
+                    }
                     val img = ImageView(viewCtx).apply {
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         visibility = View.GONE
@@ -350,10 +446,12 @@ fun TrackpadScreen(
                         isClickable = false
                         isFocusable = false
                     }
+                    surface.addView(tex, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                     surface.addView(img, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                     surface.addView(hint, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                     surface.addView(halo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
+                    screenTexRef.value = tex
                     screenImgRef.value = img
                     hintTvRef.value = hint
 
@@ -383,10 +481,10 @@ fun TrackpadScreen(
                         accDy -= dy
                         accScroll -= sc
                         if (dx != 0 || dy != 0) {
-                            tpExec.execute { ensureSocket()?.sendMove(dx, dy) }
+                            ensureSocket()?.sendMove(dx, dy)
                         }
                         if (sc != 0) {
-                            tpExec.execute { ensureSocket()?.sendScroll(sc) }
+                            ensureSocket()?.sendScroll(sc)
                         }
                     }
 
@@ -398,11 +496,12 @@ fun TrackpadScreen(
                     }
 
                     fun mapNorm(vx: Float, vy: Float): Pair<Float, Float>? {
-                        val d = img.drawable ?: return null
-                        val dw = d.intrinsicWidth.toFloat()
-                        val dh = d.intrinsicHeight.toFloat()
-                        val vw = img.width.toFloat()
-                        val vh = img.height.toFloat()
+                        val (dw, dh, vw, vh) = if (usingH264 && videoW > 0 && videoH > 0) {
+                            listOf(videoW.toFloat(), videoH.toFloat(), tex.width.toFloat(), tex.height.toFloat())
+                        } else {
+                            val d = img.drawable ?: return null
+                            listOf(d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat(), img.width.toFloat(), img.height.toFloat())
+                        }
                         if (dw <= 0f || dh <= 0f || vw <= 0f || vh <= 0f) return null
                         val sc = minOf(vw / dw, vh / dh)
                         val left = (vw - dw * sc) * 0.5f
@@ -413,26 +512,24 @@ fun TrackpadScreen(
                     }
 
                     surface.setOnTouchListener { v, ev ->
-                        val activeDirect = directTouch && screenOn && img.drawable != null
+                        val hasVideoFrame = (usingH264 && videoW > 0 && videoH > 0) || img.drawable != null
+                        val activeDirect = directTouch && screenOn && hasVideoFrame
                         if (activeDirect && ev.pointerCount == 1) {
                             when (ev.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
                                     v.parent?.requestDisallowInterceptTouchEvent(true)
                                     val (nx, ny) = mapNorm(ev.x, ev.y) ?: return@setOnTouchListener true
                                     HapticHelper.tap(v)
-                                    val mon = monitorIdx
-                                    tpExec.execute { ensureSocket()?.sendAbsTouch("abs_down", nx, ny, mon) }
+                                    ensureSocket()?.sendAbsTouch("abs_down", nx, ny, monitorIdx)
                                 }
                                 MotionEvent.ACTION_MOVE -> {
                                     val (nx, ny) = mapNorm(ev.x, ev.y) ?: return@setOnTouchListener true
-                                    val mon = monitorIdx
-                                    tpExec.execute { ensureSocket()?.sendAbsTouch("abs_move", nx, ny, mon) }
+                                    ensureSocket()?.sendAbsTouch("abs_move", nx, ny, monitorIdx)
                                 }
                                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                     v.parent?.requestDisallowInterceptTouchEvent(false)
                                     val (nx, ny) = mapNorm(ev.x, ev.y) ?: (0.5f to 0.5f)
-                                    val mon = monitorIdx
-                                    tpExec.execute { ensureSocket()?.sendAbsTouch("abs_up", nx, ny, mon) }
+                                    ensureSocket()?.sendAbsTouch("abs_up", nx, ny, monitorIdx)
                                 }
                             }
                             return@setOnTouchListener true
@@ -451,7 +548,7 @@ fun TrackpadScreen(
                                     dragHold = true
                                     HapticHelper.dragLockEngage(v)
                                     halo.setHalo(true, ev.x, ev.y)
-                                    tpExec.execute { ensureSocket()?.sendMouseDown("left") }
+                                    ensureSocket()?.sendMouseDown("left")
                                 } else {
                                     dragHold = false
                                     halo.setHalo(false, 0f, 0f)
@@ -462,7 +559,7 @@ fun TrackpadScreen(
                                 if (dragHold) {
                                     dragHold = false
                                     halo.setHalo(false, 0f, 0f)
-                                    tpExec.execute { ensureSocket()?.sendMouseUp("left") }
+                                    ensureSocket()?.sendMouseUp("left")
                                 }
                                 if (ev.pointerCount >= 2) {
                                     lastMidY = (ev.getY(0) + ev.getY(1)) * 0.5f
@@ -498,7 +595,7 @@ fun TrackpadScreen(
                                 if (!moved && maxPtrs >= 2 && ev.pointerCount == 2 && elapsed < 360L) {
                                     moved = true
                                     HapticHelper.tap(v)
-                                    tpExec.execute { ensureSocket()?.sendClick("right") }
+                                    ensureSocket()?.sendClick("right")
                                 }
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -507,11 +604,11 @@ fun TrackpadScreen(
                                 if (dragHold) {
                                     dragHold = false
                                     halo.setHalo(false, 0f, 0f)
-                                    tpExec.execute { ensureSocket()?.sendMouseUp("left") }
+                                    ensureSocket()?.sendMouseUp("left")
                                 } else if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && elapsed < 280L) {
                                     val btn = if (maxPtrs >= 2) "right" else "left"
                                     HapticHelper.tap(v)
-                                    tpExec.execute { ensureSocket()?.sendClick(btn) }
+                                    ensureSocket()?.sendClick(btn)
                                     if (btn == "left") {
                                         lastTapUpMs = SystemClock.uptimeMillis()
                                         lastTapUpX = ev.x

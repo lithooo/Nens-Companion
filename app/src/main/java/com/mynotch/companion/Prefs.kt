@@ -44,6 +44,7 @@ object Prefs {
     private const val KEY_DIRECT_TOUCH = "trackpad_direct_touch"
     private const val KEY_SCREEN_QUALITY = "live_screen_quality"
     private const val KEY_STREAM_SHARP = "live_stream_sharp"
+    private const val KEY_STREAM_PREFER_MJPEG = "live_stream_prefer_mjpeg"
     private const val KEY_AUTO_SCREENSHOT_SYNC = "auto_screenshot_sync_enabled"
     private const val KEY_LAST_SCREENSHOT_ID = "last_synced_screenshot_id"
     private const val KEY_PC_BATTERY_ALERTS = "pc_battery_alerts_enabled"
@@ -481,6 +482,17 @@ object Prefs {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_STREAM_SHARP, sharp)
+            .apply()
+    }
+
+    fun isStreamPreferMjpeg(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_STREAM_PREFER_MJPEG, false)
+
+    fun setStreamPreferMjpeg(ctx: Context, preferMjpeg: Boolean) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_STREAM_PREFER_MJPEG, preferMjpeg)
             .apply()
     }
 
