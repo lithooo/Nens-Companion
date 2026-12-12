@@ -10,14 +10,14 @@ val localProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
-fun propOrEnv(propKey: String, envKey: String): String? =
+fun propOrEnv(propKey: String, vararg envKeys: String): String? =
     localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
-        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: envKeys.firstNotNullOfOrNull { System.getenv(it)?.takeIf { v -> v.isNotBlank() } }
 
 val releaseStorePath = propOrEnv("nens.storeFile", "NENS_KEYSTORE_PATH")
-val releaseStorePass = propOrEnv("nens.storePassword", "NENS_KEYSTORE_PASS")
+val releaseStorePass = propOrEnv("nens.storePassword", "NENS_KEYSTORE_PASSWORD", "NENS_KEYSTORE_PASS")
 val releaseKeyAlias = propOrEnv("nens.keyAlias", "NENS_KEY_ALIAS")
-val releaseKeyPass = propOrEnv("nens.keyPassword", "NENS_KEY_PASS")
+val releaseKeyPass = propOrEnv("nens.keyPassword", "NENS_KEY_PASSWORD", "NENS_KEY_PASS")
 val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
     file(releaseStorePath).exists() &&
     !releaseStorePass.isNullOrBlank() &&
@@ -32,8 +32,8 @@ android {
         applicationId = "com.mynotch.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "4.4.0"
+        versionCode = 10
+        versionName = "4.5.0"
     }
 
     buildFeatures {
@@ -79,6 +79,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     val composeBom = platform("androidx.compose:compose-bom:2025.05.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
