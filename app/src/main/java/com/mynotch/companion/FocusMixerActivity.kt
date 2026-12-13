@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -63,12 +64,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensIconButton
 import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.components.OdometerText
 import com.mynotch.companion.ui.theme.NensColors
 import androidx.compose.ui.res.stringResource
 import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
+import com.mynotch.companion.ui.theme.nensTactilePress
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,6 +114,7 @@ class FocusMixerActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
         super.onCreate(savedInstanceState)
+        registerNensActivityTransitions()
 
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
@@ -155,6 +160,11 @@ class FocusMixerActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(pollRunnable)
         runCatching { unregisterReceiver(focusPushReceiver) }
         super.onStop()
+    }
+
+    override fun finish() {
+        super.finish()
+        applyNensCloseTransition()
     }
 
     override fun onDestroy() {
@@ -290,20 +300,11 @@ private fun FocusMixerComposeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = NensColors.CardSurfaceHi,
-                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                    ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = NensColors.TextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    NensIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        onClick = onBack,
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
@@ -321,26 +322,18 @@ private fun FocusMixerComposeScreen(
                         )
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = NensColors.CardSurfaceHi,
-                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                ) {
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = NensColors.AccentCyan,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
+                NensIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh",
+                    tint = NensColors.AccentCyan,
+                    onClick = onRefresh,
+                )
             }
         }
 
         // Pomodoro / Timer / Stopwatch Hero Card
         item {
-            NensCard(borderColor = androidx.compose.ui.graphics.Color.Transparent) {
+            NensCard(borderColor = phaseColor.copy(alpha = 0.22f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -386,12 +379,12 @@ private fun FocusMixerComposeScreen(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(
+                OdometerText(
                     text = String.format(java.util.Locale.US, "%02d:%02d", mins, secs),
-                    style = TabularStyle,
                     color = NensColors.TextPrimary,
-                    fontSize = 42.sp,
+                    fontSize = 44.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-1.0).sp,
                 )
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
@@ -405,11 +398,15 @@ private fun FocusMixerComposeScreen(
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    val toggleInt = remember { MutableInteractionSource() }
+                    val resetInt = remember { MutableInteractionSource() }
                     Button(
                         onClick = { onSendAction(JSONObject().put("action", "toggle_timer")) },
+                        interactionSource = toggleInt,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(44.dp)
+                            .nensTactilePress(toggleInt),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = phaseColor,
@@ -426,7 +423,10 @@ private fun FocusMixerComposeScreen(
                     }
                     Button(
                         onClick = { onSendAction(JSONObject().put("action", "reset_timer")) },
-                        modifier = Modifier.height(44.dp),
+                        interactionSource = resetInt,
+                        modifier = Modifier
+                            .height(44.dp)
+                            .nensTactilePress(resetInt),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NensColors.CardSurfaceHi,
@@ -470,9 +470,8 @@ private fun FocusMixerComposeScreen(
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                         )
-                        Text(
+                        OdometerText(
                             text = "$masterLive%",
-                            style = TabularStyle,
                             color = NensColors.AccentEmerald,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -519,7 +518,7 @@ private fun FocusMixerComposeScreen(
                 var chVol by remember(ch.id, ch.volumePct) { mutableIntStateOf(ch.volumePct) }
                 NensCard(
                     containerColor = if (ch.active) NensColors.CardSurfaceHi else NensColors.CardSurface,
-                    borderColor = if (ch.active) NensColors.AccentCyan.copy(alpha = 0.28f) else NensColors.HairlineRim,
+                    borderColor = if (ch.active) NensColors.AccentCyan.copy(alpha = 0.24f) else NensColors.HairlineRim,
                     cornerRadius = 18.dp,
                     contentPadding = PaddingValues(14.dp),
                 ) {

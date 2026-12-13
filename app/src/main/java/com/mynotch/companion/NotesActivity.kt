@@ -15,8 +15,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,9 +75,12 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mynotch.companion.ui.components.NensIconButton
+import com.mynotch.companion.ui.components.OdometerText
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
+import com.mynotch.companion.ui.theme.nensTactilePress
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -107,6 +112,7 @@ class NotesActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
         super.onCreate(savedInstanceState)
+        registerNensActivityTransitions()
 
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
@@ -153,6 +159,11 @@ class NotesActivity : AppCompatActivity() {
         pendingAutoSync = null
         unregisterNetWatcher()
         super.onStop()
+    }
+
+    override fun finish() {
+        super.finish()
+        applyNensCloseTransition()
     }
 
     override fun onDestroy() {
@@ -415,19 +426,13 @@ private fun NotesComposeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = NensColors.CardSurfaceHi,
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = NensColors.TextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                NensIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    onClick = onBack,
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -464,19 +469,14 @@ private fun NotesComposeScreen(
                     }
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = NensColors.CardSurfaceHi,
-            ) {
-                IconButton(onClick = onRefresh, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Sync Notes",
-                        tint = NensColors.AccentCyan,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
+            NensIconButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = "Sync Notes",
+                size = 40.dp,
+                iconSize = 19.dp,
+                tint = NensColors.AccentCyan,
+                onClick = onRefresh,
+            )
         }
 
         PullToRefreshBox(
@@ -506,6 +506,7 @@ private fun NotesComposeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
                         color = NensColors.CardSurface,
+                        border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                     ) {
                         Box(
                             modifier = Modifier
@@ -556,9 +557,8 @@ private fun NotesComposeScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         if (activeItems.isNotEmpty()) {
-                            Text(
+                            OdometerText(
                                 text = "$completedCount/${activeItems.size} done",
-                                style = TabularStyle,
                                 color = NensColors.TextMuted,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -572,6 +572,7 @@ private fun NotesComposeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
                         color = NensColors.CardSurfaceHi,
+                        border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                     ) {
                         Row(
                             modifier = Modifier
@@ -654,6 +655,7 @@ private fun NotesComposeScreen(
                     ) { item ->
                         TodoChecklistRow(
                             item = item,
+                            modifier = Modifier.animateItem(),
                             onToggle = {
                                 HapticHelper.tap(view)
                                 onToggleTodo(item.id)
@@ -673,6 +675,7 @@ private fun NotesComposeScreen(
 @Composable
 private fun TodoChecklistRow(
     item: RemoteNoteItem,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -681,13 +684,20 @@ private fun TodoChecklistRow(
         animationSpec = tween(180),
         label = "todoCheckTint",
     )
+    val rowInteraction = remember { MutableInteractionSource() }
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .nensTactilePress(rowInteraction, pressedScale = 0.97f)
             .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onToggle),
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onToggle,
+            ),
         shape = RoundedCornerShape(20.dp),
         color = NensColors.CardSurface,
+        border = BorderStroke(0.5.dp, NensColors.HairlineRim),
     ) {
         Row(
             modifier = Modifier

@@ -1,5 +1,5 @@
-# Nens Companion ART Baseline Profile (v4.6.0)
-# Covers cold startup, Compose OLED UI (120Hz), networking/AES-GCM, secondary screens, and background sync.
+# Nens Companion ART Baseline Profile (v5.0.0)
+# Covers cold startup, Compose Obsidian OLED UI (120Hz), motion/odometer, networking/AES-GCM, secondary screens, and background sync.
 
 # --- Core Startup & Service ---
 Lcom/mynotch/companion/MainActivity;
@@ -22,14 +22,20 @@ Lcom/mynotch/companion/MyNotchReceiverService$**;
 HSPLcom/mynotch/companion/MyNotchReceiverService;->**(**)**
 HSPLcom/mynotch/companion/MyNotchReceiverService$**->**(**)**
 
-# --- Compose OLED Theme, Components & Tab Screens (Home, Remote, Trackpad, Settings) ---
+# --- Compose OLED Theme, Motion Specs, Components & Tab Screens (Home, Remote, Trackpad, Settings) ---
 Lcom/mynotch/companion/ui/theme/NensColors;
 Lcom/mynotch/companion/ui/theme/NensThemeKt;
+Lcom/mynotch/companion/ui/theme/MotionSpecs;
+Lcom/mynotch/companion/ui/theme/MotionSpecsKt;
 HSPLcom/mynotch/companion/ui/theme/**->**(**)**
 
 Lcom/mynotch/companion/ui/components/NensComponentsKt;
+Lcom/mynotch/companion/ui/components/OdometerTextKt;
 Lcom/mynotch/companion/ui/components/**;
 HSPLcom/mynotch/companion/ui/components/**->**(**)**
+
+Lcom/mynotch/companion/ActivityTransitionsKt;
+HSPLcom/mynotch/companion/ActivityTransitionsKt;->**(**)**
 
 Lcom/mynotch/companion/ui/screens/NensUiState;
 Lcom/mynotch/companion/ui/screens/PermissionsHealthState;
@@ -99,5 +105,6 @@ HSPLandroidx/compose/runtime/snapshots/Snapshot**->**(**)**
 HSPLandroidx/compose/ui/platform/AndroidComposeView;->**(**)**
 HSPLandroidx/compose/animation/core/Animatable**->**(**)**
 HSPLandroidx/compose/animation/core/SpringEstimationKt;->**(**)**
+HSPLandroidx/compose/animation/AnimatedContentKt**->**(**)**
 HSPLandroidx/compose/foundation/pager/PagerState**->**(**)**
 HSPLandroidx/compose/foundation/lazy/LazyList**->**(**)**

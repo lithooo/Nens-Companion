@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.components.OdometerText
 import com.mynotch.companion.ui.theme.NensColors
 import androidx.compose.ui.res.stringResource
 import com.mynotch.companion.R
@@ -113,6 +114,7 @@ class VoiceMemoActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
         super.onCreate(savedInstanceState)
+        registerNensActivityTransitions()
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
             Toast.makeText(this, "Pair your PC first", Toast.LENGTH_SHORT).show()
@@ -211,6 +213,11 @@ class VoiceMemoActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyNensCloseTransition()
     }
 
     override fun onDestroy() {
@@ -327,13 +334,12 @@ private fun VoiceMemoScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(
+                    OdometerText(
                         text = "%02d:%02d".format(elapsedSecs / 60L, elapsedSecs % 60L),
-                        style = TabularStyle.copy(
-                            fontSize = 52.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = NensColors.TextPrimary,
-                        ),
+                        color = NensColors.TextPrimary,
+                        fontSize = 52.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-1.0).sp,
                     )
                     Spacer(Modifier.height(22.dp))
                     Row(

@@ -37,10 +37,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
@@ -50,10 +56,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.os.LocaleListCompat
@@ -66,6 +73,8 @@ import com.mynotch.companion.ui.screens.PermissionsHealthState
 import com.mynotch.companion.ui.screens.RemoteScreen
 import com.mynotch.companion.ui.screens.SettingsScreen
 import com.mynotch.companion.ui.screens.TrackpadScreen
+import com.mynotch.companion.ui.theme.MotionSpecs
+import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.NensTheme
 import java.io.File
 import java.io.FileOutputStream
@@ -193,19 +202,11 @@ class MainActivity : AppCompatActivity() {
             val st by uiState.collectAsState()
             val queue by TransferQueueManager.items.collectAsState()
             val curTab by activeTabFlow.collectAsState()
-            val pagerState = rememberPagerState(initialPage = curTab, pageCount = { 4 })
-            val scope = rememberCoroutineScope()
 
             LaunchedEffect(queue) {
                 uiState.update { it.copy(transferQueue = queue) }
                 if (queue.any { it.status == QueuedTransferStatus.COMPLETED }) {
-        refreshStateFromPrefs()
-                }
-            }
-
-            LaunchedEffect(pagerState.currentPage) {
-                if (activeTabFlow.value != pagerState.currentPage) {
-                    onTabSelected(pagerState.currentPage)
+                    refreshStateFromPrefs()
                 }
             }
 
@@ -223,38 +224,49 @@ class MainActivity : AppCompatActivity() {
             }
 
             NensTheme(language = st.settings.appLanguage) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    HorizontalPager(
-                        state = pagerState,
-                        userScrollEnabled = pagerState.currentPage != 2,
+                val rtlSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(NensColors.OledBlack),
+                ) {
+                    AnimatedContent(
+                        targetState = curTab,
+                        transitionSpec = {
+                            val forward = targetState >= initialState
+                            val dir = (if (forward) 1 else -1) * rtlSign
+                            (slideInHorizontally(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { w -> dir * (w / 6) } +
+                                fadeIn(animationSpec = tween(190))) togetherWith
+                                (slideOutHorizontally(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { w -> -dir * (w / 10) } +
+                                    fadeOut(animationSpec = tween(140)))
+                        },
                         modifier = Modifier.fillMaxSize(),
+                        label = "mainTabTransition",
                     ) { page ->
                         when (page) {
                             0 -> HomeScreen(
                                 state = st,
                                 onRefresh = ::refreshAllDashboardData,
-                                onScanQr = { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) },
+                                onScanQr = { startActivityWithNensTransition(Intent(this@MainActivity, QrScanActivity::class.java)) },
                                 onSwitchPc = ::switchActivePc,
                                 onPing = { pingNow(silent = false) },
-                                onOpenRemoteTab = {
-                                    scope.launch { pagerState.animateScrollToPage(1) }
-                                },
+                                onOpenRemoteTab = { onTabSelected(1) },
                                 onMediaAction = { act -> sendRemote(act) },
-                                onOpenPcFiles = { startActivity(Intent(this@MainActivity, PcFilesActivity::class.java)) },
-                                onOpenClipboardHistory = { startActivity(Intent(this@MainActivity, ClipboardHistoryActivity::class.java)) },
-                                onOpenFocusMixer = { startActivity(Intent(this@MainActivity, FocusMixerActivity::class.java)) },
-                                onOpenNotes = { startActivity(Intent(this@MainActivity, NotesActivity::class.java)) },
+                                onOpenPcFiles = { startActivityWithNensTransition(Intent(this@MainActivity, PcFilesActivity::class.java)) },
+                                onOpenClipboardHistory = { startActivityWithNensTransition(Intent(this@MainActivity, ClipboardHistoryActivity::class.java)) },
+                                onOpenFocusMixer = { startActivityWithNensTransition(Intent(this@MainActivity, FocusMixerActivity::class.java)) },
+                                onOpenNotes = { startActivityWithNensTransition(Intent(this@MainActivity, NotesActivity::class.java)) },
                                 onFocusToggleTimer = { sendQuickFocusAction(JSONObject().put("action", "toggle_timer")) },
                                 onFocusToggleDnd = { sendQuickFocusAction(JSONObject().put("action", "toggle_dnd")) },
                                 onScanDocument = {
-                                    startActivity(Intent(this@MainActivity, ContinuityCameraActivity::class.java).putExtra("scan_doc", true))
+                                    startActivityWithNensTransition(Intent(this@MainActivity, ContinuityCameraActivity::class.java).putExtra("scan_doc", true))
                                 },
-                                onOpenWebcam = { startActivity(Intent(this@MainActivity, WirelessWebcamActivity::class.java)) },
-                                onOpenVoiceMemo = { startActivity(Intent(this@MainActivity, VoiceMemoActivity::class.java)) },
+                                onOpenWebcam = { startActivityWithNensTransition(Intent(this@MainActivity, WirelessWebcamActivity::class.java)) },
+                                onOpenVoiceMemo = { startActivityWithNensTransition(Intent(this@MainActivity, VoiceMemoActivity::class.java)) },
                                 onQuickScreenshot = ::captureAndPreviewPcScreenshot,
                                 onSendFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
                                 onPushClipboard = ::pushClipboardNow,
-                                onOpenTrackpadActivity = { startActivity(Intent(this@MainActivity, TrackpadActivity::class.java)) },
+                                onOpenTrackpadActivity = { startActivityWithNensTransition(Intent(this@MainActivity, TrackpadActivity::class.java)) },
                                 onOpenTransfer = ::openTransferRecord,
                                 loadTransferThumb = ::loadTransferThumbSuspend,
                                 onCancelQueuedTransfer = { TransferQueueManager.cancel(it) },
@@ -306,13 +318,13 @@ class MainActivity : AppCompatActivity() {
                                 onPowerAction = { act -> sendRemote(act) },
                                 onScheduleShutdownTimer = ::schedulePcShutdownTimer,
                                 onCancelShutdownTimer = ::cancelPcShutdownTimer,
-                                onOpenNotes = { startActivity(Intent(this@MainActivity, NotesActivity::class.java)) },
+                                onOpenNotes = { startActivityWithNensTransition(Intent(this@MainActivity, NotesActivity::class.java)) },
                                 onQuickScreenshot = ::captureAndPreviewPcScreenshot,
                             )
 
                             2 -> TrackpadScreen(
                                 state = st,
-                                isActiveTab = pagerState.currentPage == 2,
+                                isActiveTab = curTab == 2,
                                 tpExec = tpExec,
                                 ensureSocket = ::ensureTrackpadSocket,
                                 onRefreshMonitors = ::loadMonitors,
@@ -335,7 +347,7 @@ class MainActivity : AppCompatActivity() {
                                 onOpenFullscreen = { startScreen, monIdx ->
                                     HybridClient.stopActiveScreenStream()
                                     tpSocket?.cancelPendingAndClose()
-                                    startActivity(
+                                    startActivityWithNensTransition(
                                         Intent(this@MainActivity, TrackpadActivity::class.java)
                                             .putExtra("start_screen", startScreen)
                                             .putExtra("monitor_index", monIdx),
@@ -357,37 +369,37 @@ class MainActivity : AppCompatActivity() {
                                 onToggleStrictEncryption = { on ->
                                     Prefs.setStrictEncryptionEnabled(this@MainActivity, on)
                                     HybridClient.strictEncryptionEnabled = on
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onSwitchPc = ::switchActivePc,
                                 onRemovePc = ::removePairedPc,
-                                onRePairQr = { startActivity(Intent(this@MainActivity, QrScanActivity::class.java)) },
+                                onRePairQr = { startActivityWithNensTransition(Intent(this@MainActivity, QrScanActivity::class.java)) },
                                 onUnpairConfirm = ::unpairAndClearToken,
                                 onCheckUpdates = ::checkForAppUpdate,
                                 onDownloadAndInstallUpdate = ::downloadAndInstallAppUpdate,
                                 onToggleAutoClipSync = { on ->
                                     Prefs.setAutoClipSyncEnabled(this@MainActivity, on)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onToggleAutoScreenshotSync = { on ->
                                     if (on && !PhoneGalleryHelper.hasGalleryPermission(this@MainActivity)) {
                                         galleryPermLauncher.launch(PhoneGalleryHelper.requiredPermission())
                                     }
                                     Prefs.setAutoScreenshotSyncEnabled(this@MainActivity, on)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onToggleNotifForwarding = { on ->
                                     Prefs.setNotifForwardEnabled(this@MainActivity, on)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onOpenMutedAppsDialog = ::showMutedAppsDialog,
                                 onTogglePcBatteryAlerts = { on ->
                                     Prefs.setPcBatteryAlertsEnabled(this@MainActivity, on)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onTrackpadSensitivityCommit = { sens ->
                                     Prefs.setTrackpadSensitivity(this@MainActivity, sens)
-        refreshStateFromPrefs()
+                                    refreshStateFromPrefs()
                                 },
                                 onRunTestLabTool = ::runTestLabTool,
                                 onSelectLanguage = { lang ->
@@ -404,10 +416,8 @@ class MainActivity : AppCompatActivity() {
 
                     NensSpringBottomBar(
                         items = navItems,
-                        selectedIndex = pagerState.currentPage,
-                        onSelect = { idx ->
-                            scope.launch { pagerState.animateScrollToPage(idx) }
-                        },
+                        selectedIndex = curTab,
+                        onSelect = ::onTabSelected,
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }

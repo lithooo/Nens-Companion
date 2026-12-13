@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,8 +65,11 @@ import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
 import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.components.OdometerText
+import com.mynotch.companion.ui.theme.MotionSpecs
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.TabularStyle
+import com.mynotch.companion.ui.theme.nensTactilePress
 import kotlin.math.roundToInt
 
 @Composable
@@ -115,9 +119,9 @@ fun SettingsScreen(
                 Text(
                     text = stringResource(R.string.settings_title),
                     color = NensColors.TextPrimary,
-                    fontSize = 26.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
+                    letterSpacing = (-0.7).sp,
                 )
                 Text(
                     text = stringResource(R.string.settings_subtitle),
@@ -236,6 +240,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
                         color = readLogsColor.copy(alpha = 0.14f),
+                        border = BorderStroke(0.5.dp, readLogsColor.copy(alpha = 0.28f)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -348,9 +353,8 @@ fun SettingsScreen(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                     )
-                    Text(
+                    OdometerText(
                         text = String.format(java.util.Locale.US, "%.2fx", sensLive),
-                        style = TabularStyle,
                         color = NensColors.AccentCyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -378,15 +382,20 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     state.pairedPcs.forEach { pc ->
                         val isAct = pc.token == state.pairedPc?.token
+                        val pcRowInt = remember { MutableInteractionSource() }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSwitchPc(pc) },
+                                .nensTactilePress(pcRowInt, pressedScale = 0.97f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(
+                                    interactionSource = pcRowInt,
+                                    indication = null,
+                                ) { onSwitchPc(pc) },
                             color = if (isAct) NensColors.AccentCyan.copy(alpha = 0.12f) else NensColors.CardSurfaceHi,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.75.dp, if (isAct) NensColors.AccentCyan.copy(alpha = 0.45f) else NensColors.HairlineRim),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.5.dp, if (isAct) NensColors.AccentCyan.copy(alpha = 0.35f) else NensColors.HairlineRim),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -436,11 +445,15 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val pairInt = remember { MutableInteractionSource() }
+                    val unpairInt = remember { MutableInteractionSource() }
                     Button(
                         onClick = onRePairQr,
+                        interactionSource = pairInt,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .height(46.dp)
+                            .nensTactilePress(pairInt),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NensColors.CardSurfaceHi,
@@ -454,9 +467,11 @@ fun SettingsScreen(
                     Button(
                         onClick = { showUnpairConfirm = true },
                         enabled = paired,
+                        interactionSource = unpairInt,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .height(46.dp)
+                            .nensTactilePress(unpairInt, enabled = paired),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NensColors.AccentRose.copy(alpha = 0.16f),
@@ -499,7 +514,7 @@ fun SettingsScreen(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = NensColors.AccentCyan.copy(alpha = 0.14f),
-                        border = BorderStroke(0.75.dp, NensColors.AccentCyan.copy(alpha = 0.35f)),
+                        border = BorderStroke(0.5.dp, NensColors.AccentCyan.copy(alpha = 0.30f)),
                     ) {
                         Text(
                             text = "v${state.appVersion}",
@@ -531,12 +546,15 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val checkUpdInt = remember { MutableInteractionSource() }
                     Button(
                         onClick = onCheckUpdates,
                         enabled = !state.updateChecking && state.updateDownloadProgress == null,
+                        interactionSource = checkUpdInt,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(44.dp)
+                            .nensTactilePress(checkUpdInt, enabled = !state.updateChecking && state.updateDownloadProgress == null),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NensColors.CardSurfaceHi,
@@ -550,12 +568,15 @@ fun SettingsScreen(
                         )
                     }
                     if (!state.availableUpdateUrl.isNullOrBlank()) {
+                        val installUpdInt = remember { MutableInteractionSource() }
                         Button(
                             onClick = onDownloadAndInstallUpdate,
                             enabled = state.updateDownloadProgress == null,
+                            interactionSource = installUpdInt,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp),
+                                .height(44.dp)
+                                .nensTactilePress(installUpdInt, enabled = state.updateDownloadProgress == null),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NensColors.AccentEmerald,
@@ -598,11 +619,14 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(10.dp))
+                val exportLogsInt = remember { MutableInteractionSource() }
                 Button(
                     onClick = onExportLogs,
+                    interactionSource = exportLogsInt,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
+                        .height(44.dp)
+                        .nensTactilePress(exportLogsInt),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NensColors.AccentCyan.copy(alpha = 0.16f),
@@ -662,7 +686,11 @@ fun SettingsScreen(
                     )
                 }
 
-                AnimatedVisibility(visible = testLabExpanded) {
+                AnimatedVisibility(
+                    visible = testLabExpanded,
+                    enter = MotionSpecs.collapseEnter(),
+                    exit = MotionSpecs.collapseExit(),
+                ) {
                     Column(
                         modifier = Modifier.padding(top = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -683,12 +711,15 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 row.forEach { (id, label) ->
+                                    val toolInt = remember { MutableInteractionSource() }
                                     Button(
                                         onClick = { onRunTestLabTool(id) },
                                         enabled = !state.testLabRunning,
+                                        interactionSource = toolInt,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(42.dp),
+                                            .height(42.dp)
+                                            .nensTactilePress(toolInt, enabled = !state.testLabRunning, pressedScale = 0.94f),
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp),
                                         colors = ButtonDefaults.buttonColors(
@@ -704,8 +735,7 @@ fun SettingsScreen(
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
-                            color = NensColors.OledBlack,
-                            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                            color = NensColors.CardSurfaceHi,
                         ) {
                             Text(
                                 text = state.testLabResult,
@@ -745,13 +775,19 @@ private fun PermissionDotTile(
         animationSpec = tween(260),
         label = "permDot$label",
     )
+    val tileInteraction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
+            .nensTactilePress(tileInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = tileInteraction,
+                indication = null,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(16.dp),
         color = NensColors.CardSurfaceHi,
-        border = BorderStroke(0.75.dp, dotColor.copy(alpha = 0.25f)),
+        border = BorderStroke(0.5.dp, dotColor.copy(alpha = 0.24f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),

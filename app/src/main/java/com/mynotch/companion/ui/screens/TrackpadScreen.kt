@@ -22,6 +22,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,8 +76,10 @@ import com.mynotch.companion.R
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.components.OdometerText
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.TabularStyle
+import com.mynotch.companion.ui.theme.nensTactilePress
 import java.net.Socket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
@@ -276,19 +279,37 @@ fun TrackpadScreen(
                 Text(
                     text = stringResource(R.string.trackpad_title),
                     color = NensColors.TextPrimary,
-                    fontSize = 26.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
+                    letterSpacing = (-0.7).sp,
                 )
-                Text(
-                    text = if (screenOn) "$hudRouteTag · $hudCodecLabel · $hudFps FPS" else "Double-tap hold drag · 2-finger scroll & right-click",
-                    style = TabularStyle,
-                    color = if (screenOn) NensColors.AccentEmerald else NensColors.TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (screenOn) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "$hudRouteTag · $hudCodecLabel · ",
+                            color = NensColors.AccentEmerald,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        OdometerText(
+                            text = "$hudFps FPS",
+                            color = NensColors.AccentEmerald,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Double-tap hold drag · 2-finger scroll & right-click",
+                        color = NensColors.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            val fullInteraction = remember { MutableInteractionSource() }
             Button(
                 onClick = {
                     val wasOn = screenOn
@@ -297,10 +318,13 @@ fun TrackpadScreen(
                     ensureSocket()?.cancelPendingAndClose()
                     onOpenFullscreen(wasOn, monitorIdx)
                 },
+                interactionSource = fullInteraction,
+                modifier = Modifier.nensTactilePress(fullInteraction, pressedScale = 0.94f),
                 shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.5.dp, NensColors.AccentCyan.copy(alpha = 0.28f)),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = NensColors.AccentCyan.copy(alpha = 0.16f),
+                    containerColor = NensColors.AccentCyan.copy(alpha = 0.14f),
                     contentColor = NensColors.AccentCyan,
                 ),
             ) {
@@ -377,17 +401,22 @@ fun TrackpadScreen(
                     }
                 },
             )
+            val kbInteraction = remember { MutableInteractionSource() }
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = NensColors.CardSurfaceHi,
-                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                 modifier = Modifier
+                    .nensTactilePress(kbInteraction, pressedScale = 0.92f)
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable {
+                    .clickable(
+                        interactionSource = kbInteraction,
+                        indication = null,
+                    ) {
                         kbController?.let { c -> c.setImeOpen(!c.isImeOpen()) }
                     },
             ) {
-                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                Box(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Keyboard,
                         contentDescription = "Toggle Keyboard",
@@ -405,7 +434,7 @@ fun TrackpadScreen(
                 .height(272.dp),
             shape = RoundedCornerShape(24.dp),
             color = NensColors.CardSurface,
-            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+            border = BorderStroke(0.5.dp, NensColors.HairlineRim),
         ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -669,9 +698,8 @@ fun TrackpadScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text(
+                OdometerText(
                     text = String.format(java.util.Locale.US, "%.2fx", sensFloat),
-                    style = TabularStyle,
                     color = NensColors.AccentCyan,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,

@@ -16,14 +16,15 @@ import com.mynotch.companion.Prefs
 
 object NensColors {
     val OledBlack = Color(0xFF000000)
-    val CardSurface = Color(0xFF121214)
-    val CardSurfaceHi = Color(0xFF1A1A1D)
-    val CardElevated = Color(0xFF202026)
-    val HairlineRim = Color.White.copy(alpha = 0.07f)
-    val HairlineStrong = Color.White.copy(alpha = 0.14f)
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val CardSurface = Color(0xFF111114)
+    val CardSurfaceHi = Color(0xFF18181C)
+    val CardPressed = Color(0xFF222228)
+    val CardElevated = Color(0xFF141418)
+    val HairlineRim = Color.White.copy(alpha = 0.06f)
+    val HairlineStrong = Color.White.copy(alpha = 0.11f)
+    val TextPrimary = Color(0xFFF5F5F7)
+    val TextSecondary = Color(0xFF9898A0)
+    val TextMuted = Color(0xFF63636B)
     val AccentCyan = Color(0xFF38BDF8)
     val AccentEmerald = Color(0xFF34D399)
     val AccentAmber = Color(0xFFFBBF24)
@@ -57,29 +58,45 @@ private val NensDarkColorScheme = darkColorScheme(
 private val NensTypography = Typography(
     headlineSmall = TextStyle(
         color = NensColors.TextPrimary,
-        fontSize = 24.sp,
+        fontSize = 28.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.5).sp,
+        letterSpacing = (-0.7).sp,
     ),
     titleMedium = TextStyle(
         color = NensColors.TextPrimary,
-        fontSize = 16.sp,
+        fontSize = 17.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.25).sp,
+    ),
+    titleSmall = TextStyle(
+        color = NensColors.TextPrimary,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp,
     ),
     bodyMedium = TextStyle(
         color = NensColors.TextPrimary,
         fontSize = 14.sp,
         fontWeight = FontWeight.Normal,
+        lineHeight = 20.sp,
     ),
     bodySmall = TextStyle(
         color = NensColors.TextSecondary,
         fontSize = 12.sp,
         fontWeight = FontWeight.Normal,
+        lineHeight = 16.sp,
     ),
     labelMedium = TextStyle(
         color = NensColors.TextSecondary,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.1.sp,
+    ),
+    labelSmall = TextStyle(
+        color = NensColors.TextMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.15.sp,
     ),
 )
 

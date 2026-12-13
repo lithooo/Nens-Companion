@@ -1,9 +1,9 @@
 package com.mynotch.companion.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +47,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,24 +57,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mynotch.companion.HapticHelper
+import com.mynotch.companion.ui.theme.MotionSpecs
 import com.mynotch.companion.ui.theme.NensColors
+import com.mynotch.companion.ui.theme.nensTactilePress
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun NensCard(
@@ -88,31 +97,78 @@ fun NensCard(
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-        label = "cardScale",
+    val resolvedBg by animateColorAsState(
+        targetValue = if (onClick != null && pressed) NensColors.CardPressed else containerColor,
+        animationSpec = tween(120),
+        label = "cardBg",
     )
     Surface(
         modifier = modifier
-            .scale(scale)
-            .clip(shape)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick,
-                    )
-                } else {
                     Modifier
+                        .nensTactilePress(interactionSource = interactionSource, pressedScale = 0.96f)
+                        .clip(shape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick,
+                        )
+                } else {
+                    Modifier.clip(shape)
                 }
             ),
         shape = shape,
-        color = containerColor,
-        border = BorderStroke(0.75.dp, borderColor),
+        color = resolvedBg,
+        border = if (borderColor == Color.Transparent) null else BorderStroke(0.5.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
+    }
+}
+
+@Composable
+fun NensIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    iconSize: Dp = 19.dp,
+    containerColor: Color = NensColors.CardSurfaceHi,
+    tint: Color = NensColors.TextPrimary,
+    borderColor: Color = NensColors.HairlineRim,
+    cornerRadius: Dp = 13.dp,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        targetValue = if (pressed) NensColors.CardPressed else containerColor,
+        animationSpec = tween(110),
+        label = "iconBtnBg",
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+    Surface(
+        modifier = modifier
+            .size(size)
+            .nensTactilePress(interactionSource = interactionSource, pressedScale = 0.92f)
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        shape = shape,
+        color = bg,
+        border = if (borderColor == Color.Transparent) null else BorderStroke(0.5.dp, borderColor),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
@@ -137,14 +193,19 @@ fun NensBentoButton(
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(accent.copy(alpha = if (enabled) 0.16f else 0.08f)),
+                .background(accent.copy(alpha = if (enabled) 0.14f else 0.06f))
+                .border(
+                    width = 0.5.dp,
+                    color = accent.copy(alpha = if (enabled) 0.22f else 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
                 tint = if (enabled) accent else NensColors.TextMuted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -186,15 +247,12 @@ fun NensCapsuleSlider(
 
     val trackHeight by animateDpAsState(
         targetValue = if (isDragging) 18.dp else 10.dp,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 420f),
         label = "sliderHeight",
     )
     val animatedFill by animateFloatAsState(
         targetValue = shownValue / 100f,
-        animationSpec = if (isDragging) tween(durationMillis = 16) else spring(
-            dampingRatio = 0.8f,
-            stiffness = 380f,
-        ),
+        animationSpec = if (isDragging) tween(durationMillis = 16) else MotionSpecs.SpatialSpring,
         label = "sliderFill",
     )
 
@@ -274,6 +332,7 @@ fun NensCapsuleSlider(
     }
 }
 
+@Immutable
 data class NensNavItem(
     val label: String,
     val icon: ImageVector,
@@ -286,22 +345,25 @@ fun NensSpringBottomBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp),
-            shape = RoundedCornerShape(32.dp),
-            color = NensColors.CardSurface.copy(alpha = 0.96f),
-            border = BorderStroke(0.75.dp, NensColors.HairlineStrong),
-            shadowElevation = 14.dp,
+                .height(62.dp),
+            shape = RoundedCornerShape(31.dp),
+            color = NensColors.CardElevated.copy(alpha = 0.96f),
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
+            shadowElevation = 18.dp,
         ) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -310,51 +372,125 @@ fun NensSpringBottomBar(
             ) {
                 val count = items.size.coerceAtLeast(1)
                 val slotWidth = maxWidth / count
-                val indicatorOffset by animateDpAsState(
-                    targetValue = slotWidth * selectedIndex.coerceIn(0, count - 1),
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
-                    label = "navPillOffset",
+                val slotWidthPx = with(density) { slotWidth.toPx() }
+                val safeSelected = selectedIndex.coerceIn(0, count - 1)
+                val targetX = if (isRtl) {
+                    -slotWidthPx * safeSelected
+                } else {
+                    slotWidthPx * safeSelected
+                }
+                val indicatorXState = animateFloatAsState(
+                    targetValue = targetX,
+                    animationSpec = MotionSpecs.TabPillSpring,
+                    label = "obsidianTabPillX",
                 )
 
+                // Sliding pure-obsidian indicator capsule (deferred graphicsLayer read)
                 Box(
                     modifier = Modifier
-                        .offset(x = indicatorOffset)
                         .width(slotWidth)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(27.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    NensColors.AccentCyan.copy(alpha = 0.24f),
-                                    NensColors.AccentCyan.copy(alpha = 0.11f),
-                                )
-                            )
-                        )
+                        .graphicsLayer { translationX = indicatorXState.value }
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(NensColors.CardPressed)
                         .border(
-                            width = 0.75.dp,
-                            color = NensColors.AccentCyan.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(27.dp),
+                            width = 0.5.dp,
+                            color = Color.White.copy(alpha = 0.09f),
+                            shape = RoundedCornerShape(26.dp),
                         ),
                 )
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     items.forEachIndexed { idx, item ->
                         val selected = idx == selectedIndex
-                        val tint by animateColorAsState(
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val iconScale = remember { Animatable(1f) }
+                        val iconTransY = remember { Animatable(0f) }
+                        val iconRot = remember { Animatable(0f) }
+
+                        LaunchedEffect(selected) {
+                            if (selected) {
+                                when (idx) {
+                                    0 -> {
+                                        // Home: buoyant upward roof lift + settle
+                                        launch {
+                                            iconScale.snapTo(0.88f)
+                                            iconScale.animateTo(1.14f, tween(95))
+                                            iconScale.animateTo(1f, MotionSpecs.IconMicroSpring)
+                                        }
+                                        launch {
+                                            iconTransY.animateTo(-5f, tween(105))
+                                            iconTransY.animateTo(0f, MotionSpecs.IconMicroSpring)
+                                        }
+                                    }
+                                    1 -> {
+                                        // Remote / Tune: crisp slider/dial rock
+                                        launch {
+                                            iconScale.snapTo(0.90f)
+                                            iconScale.animateTo(1.12f, tween(95))
+                                            iconScale.animateTo(1f, MotionSpecs.IconMicroSpring)
+                                        }
+                                        launch {
+                                            iconRot.animateTo(-14f, tween(85))
+                                            iconRot.animateTo(9f, tween(95))
+                                            iconRot.animateTo(0f, MotionSpecs.IconMicroSpring)
+                                        }
+                                    }
+                                    2 -> {
+                                        // Trackpad / Touch: tactile tap-press rebound
+                                        launch {
+                                            iconScale.animateTo(0.82f, tween(75))
+                                            iconScale.animateTo(1.15f, tween(105))
+                                            iconScale.animateTo(1f, MotionSpecs.IconMicroSpring)
+                                        }
+                                        launch {
+                                            iconTransY.animateTo(3.5f, tween(75))
+                                            iconTransY.animateTo(-2.5f, tween(100))
+                                            iconTransY.animateTo(0f, MotionSpecs.IconMicroSpring)
+                                        }
+                                    }
+                                    else -> {
+                                        // Settings: brief mechanical cog detent nudge (never spins)
+                                        launch {
+                                            iconScale.snapTo(0.90f)
+                                            iconScale.animateTo(1.10f, tween(95))
+                                            iconScale.animateTo(1f, MotionSpecs.IconMicroSpring)
+                                        }
+                                        launch {
+                                            iconRot.animateTo(34f, tween(120))
+                                            iconRot.animateTo(0f, MotionSpecs.IconMicroSpring)
+                                        }
+                                    }
+                                }
+                            } else {
+                                iconScale.animateTo(1f, tween(120))
+                                iconTransY.animateTo(0f, tween(120))
+                                iconRot.animateTo(0f, tween(120))
+                            }
+                        }
+
+                        val iconTint by animateColorAsState(
                             targetValue = if (selected) NensColors.AccentCyan else NensColors.TextSecondary,
                             animationSpec = tween(180),
-                            label = "navTint$idx",
+                            label = "navIconTint$idx",
                         )
+                        val labelTint by animateColorAsState(
+                            targetValue = if (selected) NensColors.TextPrimary else NensColors.TextSecondary,
+                            animationSpec = tween(180),
+                            label = "navLabelTint$idx",
+                        )
+
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(27.dp))
+                                .nensTactilePress(interactionSource = interactionSource, pressedScale = 0.94f)
+                                .clip(RoundedCornerShape(26.dp))
                                 .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
+                                    interactionSource = interactionSource,
                                     indication = null,
                                 ) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    HapticHelper.tap(view)
                                     onSelect(idx)
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -363,16 +499,25 @@ fun NensSpringBottomBar(
                             Icon(
                                 imageVector = item.icon,
                                 contentDescription = item.label,
-                                tint = tint,
-                                modifier = Modifier.size(20.dp),
+                                tint = iconTint,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer {
+                                        val s = iconScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = iconTransY.value
+                                        rotationZ = iconRot.value
+                                    },
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = item.label,
-                                color = tint,
-                                fontSize = 11.sp,
+                                color = labelTint,
+                                fontSize = 10.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -404,7 +549,7 @@ fun NensShimmerBox(
                 Brush.linearGradient(
                     colors = listOf(
                         NensColors.CardSurface,
-                        Color(0xFF222228),
+                        NensColors.CardPressed,
                         NensColors.CardSurface,
                     ),
                     start = Offset(shift - 220f, 0f),
@@ -428,7 +573,7 @@ fun NensConfirmSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = NensColors.CardSurface,
+        containerColor = NensColors.CardElevated,
         contentColor = NensColors.TextPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -456,11 +601,15 @@ fun NensConfirmSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val cancelInteraction = remember { MutableInteractionSource() }
+                val confirmInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = onDismiss,
+                    interactionSource = cancelInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .height(48.dp)
+                        .nensTactilePress(cancelInteraction),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NensColors.CardSurfaceHi,
@@ -474,9 +623,11 @@ fun NensConfirmSheet(
                         onConfirm()
                         onDismiss()
                     },
+                    interactionSource = confirmInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp),
+                        .height(48.dp)
+                        .nensTactilePress(confirmInteraction),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (destructive) NensColors.AccentRose else NensColors.AccentCyan,
@@ -514,7 +665,7 @@ fun NensStatusPill(
     }
 
     val pulse = rememberInfiniteTransition(label = "pillPulse")
-    val alpha by pulse.animateFloat(
+    val alphaState = pulse.animateFloat(
         initialValue = 0.55f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
@@ -525,7 +676,7 @@ fun NensStatusPill(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = NensColors.CardSurfaceHi,
-        border = BorderStroke(0.75.dp, dotColor.copy(alpha = 0.35f)),
+        border = BorderStroke(0.5.dp, dotColor.copy(alpha = 0.28f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -534,8 +685,11 @@ fun NensStatusPill(
             Box(
                 modifier = Modifier
                     .size(7.dp)
+                    .graphicsLayer {
+                        alpha = if (isPaired && isOnline) alphaState.value else 1f
+                    }
                     .clip(CircleShape)
-                    .background(dotColor.copy(alpha = if (isPaired && isOnline) alpha else 1f)),
+                    .background(dotColor),
             )
             Spacer(Modifier.width(6.dp))
             Text(
@@ -557,26 +711,48 @@ fun NensPillChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val bg by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.16f) else NensColors.CardSurfaceHi,
+        animationSpec = tween(160),
+        label = "chipBg",
+    )
+    val rim by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.42f) else NensColors.HairlineRim,
+        animationSpec = tween(160),
+        label = "chipRim",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) accent else NensColors.TextSecondary,
+        animationSpec = tween(160),
+        label = "chipText",
+    )
     Surface(
         modifier = modifier
+            .nensTactilePress(interactionSource = interactionSource, pressedScale = 0.94f)
             .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) accent.copy(alpha = 0.18f) else NensColors.CardSurfaceHi,
-        border = BorderStroke(
-            0.75.dp,
-            if (selected) accent.copy(alpha = 0.55f) else NensColors.HairlineRim,
-        ),
+        color = bg,
+        border = BorderStroke(0.5.dp, rim),
     ) {
-        Text(
-            text = label,
-            color = if (selected) accent else NensColors.TextSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

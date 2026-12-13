@@ -26,16 +26,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -128,11 +125,14 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
+import com.mynotch.companion.ui.components.NensIconButton
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.NensShimmerBox
+import com.mynotch.companion.ui.theme.MotionSpecs
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
+import com.mynotch.companion.ui.theme.nensTactilePress
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -224,6 +224,7 @@ class PcFilesActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
         super.onCreate(savedInstanceState)
+        registerNensActivityTransitions()
 
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
@@ -273,6 +274,11 @@ class PcFilesActivity : AppCompatActivity() {
         }
 
         loadDirectory()
+    }
+
+    override fun finish() {
+        super.finish()
+        applyNensCloseTransition()
     }
 
     override fun onDestroy() {
@@ -810,20 +816,11 @@ private fun PcFilesComposeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = NensColors.CardSurfaceHi,
-                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                    ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = NensColors.TextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    NensIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        onClick = onBack,
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
@@ -846,49 +843,25 @@ private fun PcFilesComposeScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (state.currentPath.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = NensColors.CardSurfaceHi,
-                            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                        ) {
-                            IconButton(onClick = onGoUp, modifier = Modifier.size(38.dp)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = "Up",
-                                    tint = NensColors.AccentCyan,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
+                        NensIconButton(
+                            icon = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Up",
+                            tint = NensColors.AccentCyan,
+                            onClick = onGoUp,
+                        )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = NensColors.CardSurfaceHi,
-                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                    ) {
-                        IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.CreateNewFolder,
-                                contentDescription = "New Folder",
-                                tint = NensColors.AccentEmerald,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = NensColors.CardSurfaceHi,
-                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                    ) {
-                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh",
-                                tint = NensColors.AccentCyan,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
+                    NensIconButton(
+                        icon = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "New Folder",
+                        tint = NensColors.AccentEmerald,
+                        onClick = { showNewFolderDialog = true },
+                    )
+                    NensIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh",
+                        tint = NensColors.AccentCyan,
+                        onClick = onRefresh,
+                    )
                 }
             }
 
@@ -921,7 +894,7 @@ private fun PcFilesComposeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 color = NensColors.CardSurface,
-                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
@@ -1000,6 +973,7 @@ private fun PcFilesComposeScreen(
                             PcFileRowCard(
                                 root = state.root,
                                 entry = entry,
+                                modifier = Modifier.animateItem(),
                                 loadThumb = loadThumb,
                                 onClick = { onEntryClick(entry) },
                                 onDownloadClick = { onDirectDownload(entry) },
@@ -1015,14 +989,8 @@ private fun PcFilesComposeScreen(
 
         AnimatedVisibility(
             visible = state.preview != null,
-            enter = fadeIn(animationSpec = tween(220)) + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-            ),
-            exit = fadeOut(animationSpec = tween(160)) + scaleOut(
-                targetScale = 0.96f,
-                animationSpec = tween(160),
-            ),
+            enter = MotionSpecs.modalEnter(),
+            exit = MotionSpecs.modalExit(),
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(10f),
@@ -1093,10 +1061,23 @@ private fun PcFileNameInputDialog(
     onDismiss: () -> Unit,
 ) {
     var text by remember(initialValue) { mutableStateOf(initialValue) }
+    val dialogScale = remember { Animatable(0.92f) }
+    val dialogAlpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { dialogScale.animateTo(1f, MotionSpecs.ModalSpring) }
+        launch { dialogAlpha.animateTo(1f, tween(180)) }
+    }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = NensColors.CardSurface,
+            modifier = Modifier.graphicsLayer {
+                val s = dialogScale.value
+                scaleX = s
+                scaleY = s
+                alpha = dialogAlpha.value
+            },
+            shape = RoundedCornerShape(26.dp),
+            color = NensColors.CardElevated,
+            border = BorderStroke(0.5.dp, NensColors.HairlineStrong),
         ) {
             Column(
                 modifier = Modifier
@@ -1134,9 +1115,15 @@ private fun PcFileNameInputDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val cancelInt = remember { MutableInteractionSource() }
+                    val confirmInt = remember { MutableInteractionSource() }
                     Button(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f).height(44.dp),
+                        interactionSource = cancelInt,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .nensTactilePress(cancelInt),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NensColors.CardSurfaceHi,
@@ -1148,7 +1135,11 @@ private fun PcFileNameInputDialog(
                     Button(
                         onClick = { onConfirm(text.trim()) },
                         enabled = text.isNotBlank(),
-                        modifier = Modifier.weight(1f).height(44.dp),
+                        interactionSource = confirmInt,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .nensTactilePress(confirmInt, enabled = text.isNotBlank()),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NensColors.AccentCyan,
@@ -1167,6 +1158,7 @@ private fun PcFileNameInputDialog(
 private fun PcFileRowCard(
     root: String,
     entry: PcFileEntry,
+    modifier: Modifier = Modifier,
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
@@ -1195,6 +1187,7 @@ private fun PcFileRowCard(
     }
 
     NensCard(
+        modifier = modifier,
         cornerRadius = 18.dp,
         contentPadding = PaddingValues(12.dp),
         onClick = onClick,
@@ -1291,42 +1284,24 @@ private fun PcFileRowCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!entry.isDir) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = NensColors.CardSurfaceHi,
-                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                    ) {
-                        IconButton(
-                            onClick = onDownloadClick,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = "Download ${entry.name}",
-                                tint = NensColors.AccentCyan,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+                    NensIconButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "Download ${entry.name}",
+                        tint = NensColors.AccentCyan,
+                        iconSize = 18.dp,
+                        cornerRadius = 12.dp,
+                        onClick = onDownloadClick,
+                    )
                 }
                 Box {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = NensColors.CardSurfaceHi,
-                        border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-                    ) {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More actions for ${entry.name}",
-                                tint = NensColors.TextSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+                    NensIconButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "More actions for ${entry.name}",
+                        tint = NensColors.TextSecondary,
+                        iconSize = 18.dp,
+                        cornerRadius = 12.dp,
+                        onClick = { menuExpanded = true },
+                    )
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
@@ -1405,10 +1380,48 @@ private fun PcFileQuickPreviewModal(
         }
     }
 
+    val scope = rememberCoroutineScope()
+    val dragOffsetY = remember(preview.sessionId) { Animatable(0f) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(NensColors.OledBlack)
+            .background(NensColors.OledBlack.copy(alpha = (1f - (dragOffsetY.value / 720f).coerceIn(0f, 0.5f))))
+            .graphicsLayer {
+                val dy = dragOffsetY.value
+                val prog = (dy / 640f).coerceIn(0f, 1f)
+                val s = 1f - prog * 0.08f
+                translationY = dy
+                scaleX = s
+                scaleY = s
+                alpha = 1f - prog * 0.45f
+            }
+            .pointerInput(preview.sessionId) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        scope.launch {
+                            if (dragOffsetY.value > 180f) {
+                                dragOffsetY.animateTo(620f, tween(150))
+                                onDismiss()
+                            } else {
+                                dragOffsetY.animateTo(0f, MotionSpecs.ModalSpring)
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            dragOffsetY.animateTo(0f, MotionSpecs.ModalSpring)
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                        if (next > 0f || dragAmount > 0f) {
+                            change.consume()
+                            scope.launch { dragOffsetY.snapTo(next) }
+                        }
+                    },
+                )
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1417,6 +1430,20 @@ private fun PcFileQuickPreviewModal(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.20f)),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1443,20 +1470,13 @@ private fun PcFileQuickPreviewModal(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = NensColors.CardSurfaceHi,
-                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-            ) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close preview",
-                        tint = NensColors.TextPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+            NensIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Close preview",
+                tint = NensColors.TextPrimary,
+                iconSize = 20.dp,
+                onClick = onDismiss,
+            )
         }
 
         Box(
@@ -1491,7 +1511,7 @@ private fun PcFileQuickPreviewModal(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             shape = RoundedCornerShape(22.dp),
             color = NensColors.CardSurface,
-            border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+            border = BorderStroke(0.5.dp, NensColors.HairlineRim),
         ) {
             Row(
                 modifier = Modifier
@@ -1499,12 +1519,17 @@ private fun PcFileQuickPreviewModal(
                     .padding(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val dlInt = remember { MutableInteractionSource() }
+                val shInt = remember { MutableInteractionSource() }
+                val clInt = remember { MutableInteractionSource() }
                 Button(
                     onClick = onDownload,
                     enabled = !preview.isDownloadingToDevice,
+                    interactionSource = dlInt,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
+                        .height(44.dp)
+                        .nensTactilePress(dlInt, enabled = !preview.isDownloadingToDevice),
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1532,9 +1557,11 @@ private fun PcFileQuickPreviewModal(
                 Button(
                     onClick = onShare,
                     enabled = !preview.isPreparingShare,
+                    interactionSource = shInt,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
+                        .height(44.dp)
+                        .nensTactilePress(shInt, enabled = !preview.isPreparingShare),
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1561,7 +1588,10 @@ private fun PcFileQuickPreviewModal(
 
                 Button(
                     onClick = onDismiss,
-                    modifier = Modifier.height(44.dp),
+                    interactionSource = clInt,
+                    modifier = Modifier
+                        .height(44.dp)
+                        .nensTactilePress(clInt),
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp),
                     colors = ButtonDefaults.buttonColors(

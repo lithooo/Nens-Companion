@@ -30,8 +30,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,9 +98,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
+import com.mynotch.companion.ui.theme.MotionSpecs
 import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
+import com.mynotch.companion.ui.theme.nensTactilePress
 import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -197,6 +201,7 @@ class TrackpadActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
         super.onCreate(savedInstanceState)
+        registerNensActivityTransitions()
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
             Toast.makeText(this, "Pair your PC first", Toast.LENGTH_SHORT).show()
@@ -589,6 +594,11 @@ class TrackpadActivity : AppCompatActivity() {
         if (liveScreenOn) {
             startScreenStream()
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyNensCloseTransition()
     }
 
     override fun onDestroy() {
@@ -1095,9 +1105,17 @@ private fun TrackpadFullScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val leftInt = remember { MutableInteractionSource() }
+                            val rightInt = remember { MutableInteractionSource() }
+                            val prevSlideInt = remember { MutableInteractionSource() }
+                            val nextSlideInt = remember { MutableInteractionSource() }
+                            val zoomInt = remember { MutableInteractionSource() }
+
                             OutlinedButton(
                                 onClick = { HapticHelper.tap(view); onClickLeft() },
+                                interactionSource = leftInt,
                                 shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = NensColors.CardSurfaceHi,
                                     contentColor = NensColors.TextPrimary,
@@ -1105,12 +1123,15 @@ private fun TrackpadFullScreen(
                                 contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier
                                     .weight(0.9f)
-                                    .height(44.dp),
+                                    .height(44.dp)
+                                    .nensTactilePress(leftInt, pressedScale = 0.93f),
                             ) { Text("Left", maxLines = 1) }
 
                             OutlinedButton(
                                 onClick = { HapticHelper.tap(view); onClickRight() },
+                                interactionSource = rightInt,
                                 shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = NensColors.CardSurfaceHi,
                                     contentColor = NensColors.TextPrimary,
@@ -1118,12 +1139,15 @@ private fun TrackpadFullScreen(
                                 contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier
                                     .weight(0.9f)
-                                    .height(44.dp),
+                                    .height(44.dp)
+                                    .nensTactilePress(rightInt, pressedScale = 0.93f),
                             ) { Text("Right", maxLines = 1) }
 
                             OutlinedButton(
                                 onClick = { HapticHelper.tap(view); onSendKey("left") },
+                                interactionSource = prevSlideInt,
                                 shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = NensColors.CardSurfaceHi,
                                     contentColor = NensColors.AccentCyan,
@@ -1131,11 +1155,13 @@ private fun TrackpadFullScreen(
                                 contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(44.dp),
+                                    .height(44.dp)
+                                    .nensTactilePress(prevSlideInt, pressedScale = 0.93f),
                             ) { Text("◀ Slide", maxLines = 1) }
 
                             Button(
                                 onClick = { HapticHelper.tap(view); onSendKey("right") },
+                                interactionSource = nextSlideInt,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NensColors.AccentCyan,
@@ -1144,12 +1170,15 @@ private fun TrackpadFullScreen(
                                 contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(44.dp),
+                                    .height(44.dp)
+                                    .nensTactilePress(nextSlideInt, pressedScale = 0.93f),
                             ) { Text("Slide ▶", fontWeight = FontWeight.Bold, maxLines = 1) }
 
                             OutlinedButton(
                                 onClick = { HapticHelper.tap(view); onResetZoom() },
+                                interactionSource = zoomInt,
                                 shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = NensColors.CardSurfaceHi,
                                     contentColor = NensColors.TextPrimary,
@@ -1157,7 +1186,8 @@ private fun TrackpadFullScreen(
                                 contentPadding = PaddingValues(horizontal = 4.dp),
                                 modifier = Modifier
                                     .width(46.dp)
-                                    .height(44.dp),
+                                    .height(44.dp)
+                                    .nensTactilePress(zoomInt, pressedScale = 0.93f),
                             ) { Text("1x", maxLines = 1) }
                         }
                     }
@@ -1229,14 +1259,19 @@ private fun TrackpadSurfaceHost(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val kbBtnInt = remember { MutableInteractionSource() }
             Surface(
-                color = NensColors.CardSurface.copy(alpha = 0.92f),
+                color = NensColors.CardElevated.copy(alpha = 0.94f),
                 shape = CircleShape,
+                border = BorderStroke(0.5.dp, NensColors.HairlineStrong),
                 onClick = {
                     HapticHelper.tap(view)
                     onToggleKeyboardBar(false)
                 },
-                modifier = Modifier.size(46.dp),
+                interactionSource = kbBtnInt,
+                modifier = Modifier
+                    .size(46.dp)
+                    .nensTactilePress(kbBtnInt, pressedScale = 0.90f),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1250,8 +1285,8 @@ private fun TrackpadSurfaceHost(
 
             AnimatedVisibility(
                 visible = kbBarExpanded,
-                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                enter = MotionSpecs.collapseEnter(),
+                exit = MotionSpecs.collapseExit(),
             ) {
                 NensCard(
                     containerColor = NensColors.CardSurface.copy(alpha = 0.94f),

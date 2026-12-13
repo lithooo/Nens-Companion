@@ -1,6 +1,8 @@
 package com.mynotch.companion.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import com.mynotch.companion.AppAudioSessionItem
 import com.mynotch.companion.AudioOutputDeviceItem
 import com.mynotch.companion.LocalIps
@@ -12,6 +14,7 @@ import com.mynotch.companion.RemotePcStatus
 import com.mynotch.companion.SystemStatsSnapshot
 import com.mynotch.companion.TransferRecord
 
+@Immutable
 data class PermissionsHealthState(
     val accessibilityOk: Boolean = false,
     val overlayOk: Boolean = false,
@@ -21,6 +24,7 @@ data class PermissionsHealthState(
     val readLogsOk: Boolean = false,
 )
 
+@Immutable
 data class CompanionSettingsState(
     val strictEncryption: Boolean = false,
     val autoClipSync: Boolean = true,
@@ -35,11 +39,12 @@ data class CompanionSettingsState(
     val appLanguage: String = "en",
 )
 
+@Stable
 data class NensUiState(
     val pairedPc: PairedPcConfig? = null,
     val pairedPcs: List<PairedPcConfig> = emptyList(),
     val localIps: LocalIps = LocalIps("", ""),
-    val appVersion: String = "4.2.0",
+    val appVersion: String = "5.0.0",
     val updateChecking: Boolean = false,
     val availableUpdateTag: String? = null,
     val availableUpdateUrl: String? = null,

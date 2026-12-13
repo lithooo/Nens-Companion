@@ -87,6 +87,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
         )
         super.onCreate(savedInstanceState)
+        registerNensActivityTransitions()
 
         val cfg = Prefs.getPairedPc(this)
         if (cfg == null) {
@@ -110,6 +111,11 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         }
 
         loadHistory()
+    }
+
+    override fun finish() {
+        super.finish()
+        applyNensCloseTransition()
     }
 
     override fun onDestroy() {
