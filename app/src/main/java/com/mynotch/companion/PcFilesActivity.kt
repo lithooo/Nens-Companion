@@ -62,7 +62,10 @@ import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -202,6 +205,8 @@ private data class PcFilesUiState(
     val isRefreshing: Boolean = false,
     val statusLine: String = "Loading...",
     val rawEntries: List<PcFileEntry> = emptyList(),
+    val selectedPaths: Set<String> = emptySet(),
+    val batchBusy: Boolean = false,
     val preview: QuickPreviewState? = null,
 )
 
@@ -263,6 +268,11 @@ class PcFilesActivity : AppCompatActivity() {
                     onOpenOnPc = ::openEntryOnPc,
                     onRenameEntry = ::renameEntryOnPc,
                     onDeleteEntry = ::deleteEntryOnPc,
+                    onToggleSelect = ::toggleSelection,
+                    onClearSelection = { stateFlow.update { it.copy(selectedPaths = emptySet()) } },
+                    onBatchDownload = ::batchDownloadSelected,
+                    onBatchZip = ::batchZipSelected,
+                    onBatchDelete = ::batchDeleteSelected,
                     loadThumb = ::loadFileThumbSuspend,
                     onRetryPreview = ::retryActivePreview,
                     onPreviewDownload = ::downloadActivePreview,
@@ -330,12 +340,95 @@ class PcFilesActivity : AppCompatActivity() {
     }
 
     private fun handleEntryClick(entry: PcFileEntry) {
+        if (stateFlow.value.selectedPaths.isNotEmpty()) {
+            toggleSelection(entry)
+            return
+        }
         if (entry.isDir) {
             stateFlow.update { it.copy(currentPath = entry.relPath) }
             loadDirectory()
             return
         }
         openQuickPreview(stateFlow.value.root, entry)
+    }
+
+    private fun toggleSelection(entry: PcFileEntry) {
+        stateFlow.update { st ->
+            val cur = st.selectedPaths.toMutableSet()
+            if (!cur.add(entry.relPath)) cur.remove(entry.relPath)
+            st.copy(selectedPaths = cur)
+        }
+    }
+
+    private fun batchDownloadSelected() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val st = stateFlow.value
+        val files = st.rawEntries.filter { !it.isDir && it.relPath in st.selectedPaths }
+        if (files.isEmpty()) {
+            Toast.makeText(this, "Select at least one file to download", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stateFlow.update { it.copy(batchBusy = true) }
+        ioExec.execute {
+            var okCount = 0
+            files.forEach { entry ->
+                runCatching {
+                    HybridClient.downloadPcFileToDownloads(this, cfg, st.root, entry) { _, _ -> }
+                }.onSuccess { okCount++ }
+            }
+            mainHandler.post {
+                stateFlow.update { it.copy(batchBusy = false, selectedPaths = emptySet()) }
+                Toast.makeText(this, "Downloaded $okCount/${files.size} file(s) to Download/Nens ✓", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun batchZipSelected() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val st = stateFlow.value
+        val paths = st.selectedPaths.toList()
+        if (paths.isEmpty()) return
+        stateFlow.update { it.copy(batchBusy = true) }
+        ioExec.execute {
+            runCatching {
+                HybridClient.zipPcFilesBatch(this, cfg, st.root, paths)
+            }.onSuccess { (zipRel, route) ->
+                mainHandler.post {
+                    stateFlow.update { it.copy(batchBusy = false, selectedPaths = emptySet()) }
+                    Toast.makeText(this, "Created $zipRel on ${cfg.pcName} ($route) ✓", Toast.LENGTH_LONG).show()
+                    loadDirectory()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    stateFlow.update { it.copy(batchBusy = false) }
+                    Toast.makeText(this, "ZIP failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun batchDeleteSelected() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val st = stateFlow.value
+        val paths = st.selectedPaths.toList()
+        if (paths.isEmpty()) return
+        stateFlow.update { it.copy(batchBusy = true) }
+        ioExec.execute {
+            runCatching {
+                HybridClient.deletePcFilesBatch(this, cfg, st.root, paths)
+            }.onSuccess {
+                mainHandler.post {
+                    stateFlow.update { it.copy(batchBusy = false, selectedPaths = emptySet()) }
+                    Toast.makeText(this, "Moved ${paths.size} item(s) to Recycle Bin ✓", Toast.LENGTH_SHORT).show()
+                    loadDirectory()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    stateFlow.update { it.copy(batchBusy = false) }
+                    Toast.makeText(this, "Batch delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun createFolderOnPc(folderName: String) {
@@ -766,6 +859,11 @@ private fun PcFilesComposeScreen(
     onOpenOnPc: (PcFileEntry) -> Unit,
     onRenameEntry: (PcFileEntry, String) -> Unit,
     onDeleteEntry: (PcFileEntry) -> Unit,
+    onToggleSelect: (PcFileEntry) -> Unit,
+    onClearSelection: () -> Unit,
+    onBatchDownload: () -> Unit,
+    onBatchZip: () -> Unit,
+    onBatchDelete: () -> Unit,
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
     onRetryPreview: () -> Unit,
     onPreviewDownload: () -> Unit,
@@ -789,13 +887,18 @@ private fun PcFilesComposeScreen(
         }
     }
 
-    BackHandler(enabled = state.preview != null) {
-        onDismissPreview()
+    BackHandler(enabled = state.preview != null || state.selectedPaths.isNotEmpty()) {
+        if (state.preview != null) {
+            onDismissPreview()
+        } else {
+            onClearSelection()
+        }
     }
 
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<PcFileEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<PcFileEntry?>(null) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -952,7 +1055,22 @@ private fun PcFilesComposeScreen(
                 onRefresh = onRefresh,
                 modifier = Modifier.weight(1f),
             ) {
-                if (visibleEntries.isEmpty() && !state.isRefreshing) {
+                if (state.isRefreshing && state.rawEntries.isEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 18.dp),
+                    ) {
+                        items(7) {
+                            NensShimmerBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(70.dp),
+                                cornerRadius = 18.dp,
+                            )
+                        }
+                    }
+                } else if (visibleEntries.isEmpty() && !state.isRefreshing) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = if (state.searchQuery.isNotBlank()) "No matching files." else "Folder is empty.",
@@ -961,10 +1079,11 @@ private fun PcFilesComposeScreen(
                         )
                     }
                 } else {
+                    val multiMode = state.selectedPaths.isNotEmpty()
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 18.dp),
+                        contentPadding = PaddingValues(bottom = if (multiMode) 90.dp else 18.dp),
                     ) {
                         items(
                             items = visibleEntries,
@@ -973,14 +1092,66 @@ private fun PcFilesComposeScreen(
                             PcFileRowCard(
                                 root = state.root,
                                 entry = entry,
+                                multiSelectMode = multiMode,
+                                isSelected = entry.relPath in state.selectedPaths,
                                 modifier = Modifier.animateItem(),
                                 loadThumb = loadThumb,
                                 onClick = { onEntryClick(entry) },
+                                onLongClick = { onToggleSelect(entry) },
                                 onDownloadClick = { onDirectDownload(entry) },
                                 onOpenOnPc = { onOpenOnPc(entry) },
                                 onRename = { renameTarget = entry },
                                 onDelete = { deleteTarget = entry },
                             )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = state.selectedPaths.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    color = NensColors.CardElevated,
+                    border = BorderStroke(0.5.dp, NensColors.HairlineStrong),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${state.selectedPaths.size} sel",
+                            style = TabularStyle,
+                            color = NensColors.AccentCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        NensPillChip(
+                            label = "Download",
+                            selected = true,
+                            accent = NensColors.AccentCyan,
+                            onClick = { if (!state.batchBusy) onBatchDownload() },
+                        )
+                        NensPillChip(
+                            label = "ZIP on PC",
+                            selected = true,
+                            accent = NensColors.AccentEmerald,
+                            onClick = { if (!state.batchBusy) onBatchZip() },
+                        )
+                        NensPillChip(
+                            label = "Delete",
+                            selected = true,
+                            accent = NensColors.AccentRose,
+                            onClick = { if (!state.batchBusy) confirmBatchDelete = true },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = onClearSelection, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear selection", tint = NensColors.TextSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1045,6 +1216,17 @@ private fun PcFilesComposeScreen(
                 destructive = true,
                 onConfirm = { onDeleteEntry(target) },
                 onDismiss = { deleteTarget = null },
+            )
+        }
+
+        if (confirmBatchDelete) {
+            NensConfirmSheet(
+                title = "Batch Delete to Recycle Bin",
+                message = "Move ${state.selectedPaths.size} selected item(s) to the Windows Recycle Bin on ${state.pcName}?",
+                confirmLabel = "Delete ${state.selectedPaths.size}",
+                destructive = true,
+                onConfirm = onBatchDelete,
+                onDismiss = { confirmBatchDelete = false },
             )
         }
     }
@@ -1158,9 +1340,12 @@ private fun PcFileNameInputDialog(
 private fun PcFileRowCard(
     root: String,
     entry: PcFileEntry,
+    multiSelectMode: Boolean,
+    isSelected: Boolean,
     modifier: Modifier = Modifier,
     loadThumb: suspend (String, PcFileEntry) -> Bitmap?,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onDownloadClick: () -> Unit,
     onOpenOnPc: () -> Unit,
     onRename: () -> Unit,
@@ -1189,14 +1374,25 @@ private fun PcFileRowCard(
     NensCard(
         modifier = modifier,
         cornerRadius = 18.dp,
+        borderColor = if (isSelected) NensColors.AccentCyan.copy(alpha = 0.55f) else NensColors.HairlineRim,
+        containerColor = if (isSelected) NensColors.AccentCyan.copy(alpha = 0.10f) else NensColors.CardSurface,
         contentPadding = PaddingValues(12.dp),
         onClick = onClick,
+        onLongClick = onLongClick,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (multiSelectMode) {
+                Icon(
+                    imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                    tint = if (isSelected) NensColors.AccentCyan else NensColors.TextMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(46.dp)
@@ -1382,6 +1578,12 @@ private fun PcFileQuickPreviewModal(
 
     val scope = rememberCoroutineScope()
     val dragOffsetY = remember(preview.sessionId) { Animatable(0f) }
+    val enterScale = remember(preview.sessionId) { Animatable(0.90f) }
+    val enterAlpha = remember(preview.sessionId) { Animatable(0f) }
+    LaunchedEffect(preview.sessionId) {
+        launch { enterScale.animateTo(1f, MotionSpecs.ModalSpring) }
+        launch { enterAlpha.animateTo(1f, tween(180)) }
+    }
 
     Column(
         modifier = Modifier
@@ -1390,11 +1592,11 @@ private fun PcFileQuickPreviewModal(
             .graphicsLayer {
                 val dy = dragOffsetY.value
                 val prog = (dy / 640f).coerceIn(0f, 1f)
-                val s = 1f - prog * 0.08f
+                val s = enterScale.value * (1f - prog * 0.08f)
                 translationY = dy
                 scaleX = s
                 scaleY = s
-                alpha = 1f - prog * 0.45f
+                alpha = enterAlpha.value * (1f - prog * 0.45f)
             }
             .pointerInput(preview.sessionId) {
                 detectVerticalDragGestures(

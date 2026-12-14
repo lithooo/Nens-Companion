@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -45,7 +48,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
@@ -56,12 +61,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,21 +79,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.mynotch.companion.ConnectionRoutePref
+import com.mynotch.companion.HapticHelper
 import com.mynotch.companion.NetworkHelper
+import com.mynotch.companion.PinnedSnippet
 import com.mynotch.companion.QueuedTransferItem
 import com.mynotch.companion.QueuedTransferStatus
 import com.mynotch.companion.R
 import com.mynotch.companion.TransferRecord
 import com.mynotch.companion.ui.components.NensBentoButton
 import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensEdgeFadeOverlay
 import com.mynotch.companion.ui.components.NensIconButton
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.NensShimmerBox
@@ -99,6 +115,8 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,26 +146,36 @@ fun HomeScreen(
     onCancelQueuedTransfer: (String) -> Unit,
     onRetryQueuedTransfer: (String) -> Unit,
     onClearFinishedTransfers: () -> Unit,
+    onCopySnippet: (PinnedSnippet) -> Unit = {},
+    onAddSnippet: (String) -> Unit = {},
+    onPushSnippet: (PinnedSnippet) -> Unit = {},
+    onRemoveSnippet: (PinnedSnippet) -> Unit = {},
+    onRemoveTransfer: (TransferRecord) -> Unit = {},
 ) {
     val cfg = state.pairedPc
     val paired = cfg != null
     val st = state.remoteStatus
+    var transferFilter by remember { mutableStateOf("All") }
+    var showAddSnippetDialog by remember { mutableStateOf(false) }
 
-    PullToRefreshBox(
-        isRefreshing = state.isRefreshing,
-        onRefresh = onRefresh,
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(NensColors.OledBlack),
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // 1. Clean Header Bar: Nens + LITHO ▾ PC Selector Pill + AES v2 Badge + QR
             item {
                 Row(
@@ -272,6 +300,17 @@ fun HomeScreen(
                     }
                 }
             } else {
+                // OLED Shimmer Skeleton while fetching initial PC status
+                if (!state.initialLoadDone && st == null) {
+                    item(key = "home_status_shimmer") {
+                        NensShimmerBox(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(86.dp),
+                            cornerRadius = 24.dp,
+                        )
+                    }
+                }
                 // Smart Route Failure Recommendation Banner
                 item(key = "route_recommendation_banner") {
                     val rec = state.routeRecommendation
@@ -872,22 +911,119 @@ fun HomeScreen(
                 }
             }
 
-            // 6. iOS Inset-Grouped Recent Transfers Section
-            item {
-                Text(
-                    text = stringResource(R.string.home_recent_transfers),
-                    color = NensColors.TextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                )
+            // Pinned Snippets Vault (Bidirectional PC Shelf <-> Android)
+            if (paired) {
+                item(key = "pinned_snippets_hdr") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = NensColors.AccentAmber,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Pinned Snippets",
+                                color = NensColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        NensPillChip(
+                            label = "+ Pin",
+                            selected = false,
+                            accent = NensColors.AccentAmber,
+                            onClick = { showAddSnippetDialog = true },
+                        )
+                    }
+                }
+
+                if (state.pinnedSnippets.isNotEmpty()) {
+                    items(
+                        items = state.pinnedSnippets.take(4),
+                        key = { "home_snip_${it.id}" },
+                    ) { snip ->
+                        SwipeableHomeSnippetCard(
+                            snippet = snip,
+                            modifier = Modifier.animateItem(),
+                            onCopy = { onCopySnippet(snip) },
+                            onPush = { onPushSnippet(snip) },
+                            onDismiss = { onRemoveSnippet(snip) },
+                        )
+                    }
+                } else {
+                    item(key = "pinned_snippets_empty") {
+                        NensCard(
+                            containerColor = NensColors.CardSurface,
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(14.dp),
+                            onClick = { showAddSnippetDialog = true },
+                        ) {
+                            Text(
+                                text = "Tap + Pin to save reusable commands, OTPs, or links synced with PC.",
+                                color = NensColors.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
             }
 
-            if (state.recentTransfers.isEmpty()) {
+            // 6. iOS Inset-Grouped Recent Transfers Section + Filter Chips
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.home_recent_transfers),
+                        color = NensColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                    )
+                    if (state.recentTransfers.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("All", "Images", "Docs", "Links").forEach { f ->
+                                NensPillChip(
+                                    label = f,
+                                    selected = transferFilter == f,
+                                    accent = NensColors.AccentCyan,
+                                    onClick = { transferFilter = f },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val filteredTransfers = state.recentTransfers.filter { rec ->
+                val nameLow = rec.fileName.lowercase(Locale.US)
+                val mimeLow = rec.mimeType.orEmpty().lowercase(Locale.US)
+                when (transferFilter) {
+                    "Images" -> mimeLow.startsWith("image/") || nameLow.endsWith(".png") || nameLow.endsWith(".jpg") || nameLow.endsWith(".jpeg") || nameLow.endsWith(".webp") || nameLow.endsWith(".gif")
+                    "Docs" -> mimeLow.contains("pdf") || mimeLow.startsWith("text/") || nameLow.endsWith(".pdf") || nameLow.endsWith(".doc") || nameLow.endsWith(".docx") || nameLow.endsWith(".txt")
+                    "Links" -> mimeLow.contains("url") || nameLow.startsWith("http") || nameLow.contains("link")
+                    else -> true
+                }
+            }
+
+            if (filteredTransfers.isEmpty()) {
                 item {
                     NensCard(contentPadding = PaddingValues(16.dp)) {
                         Text(
-                            text = "No transfers yet.",
+                            text = if (state.recentTransfers.isEmpty()) "No transfers yet." else "No $transferFilter transfers.",
                             color = NensColors.TextSecondary,
                             fontSize = 13.sp,
                         )
@@ -895,7 +1031,7 @@ fun HomeScreen(
                 }
             } else {
                 item(key = "recent_transfers_grouped_card") {
-                    val visible = state.recentTransfers.take(15)
+                    val visible = filteredTransfers.take(15)
                     NensCard(
                         containerColor = NensColors.CardSurface,
                         cornerRadius = 24.dp,
@@ -906,6 +1042,7 @@ fun HomeScreen(
                                 rec = rec,
                                 loadThumb = loadTransferThumb,
                                 onClick = { onOpenTransfer(rec) },
+                                onSwipeDismiss = { onRemoveTransfer(rec) },
                             )
                             if (idx < visible.lastIndex) {
                                 HorizontalDivider(
@@ -916,6 +1053,54 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+        }
+        NensEdgeFadeOverlay()
+    }
+
+    if (showAddSnippetDialog) {
+        var draft by remember { mutableStateOf("") }
+        Dialog(onDismissRequest = { showAddSnippetDialog = false }) {
+            NensCard(
+                cornerRadius = 24.dp,
+                containerColor = NensColors.CardElevated,
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Text("New Pinned Snippet", color = NensColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("Text, URL, or command...", color = NensColors.TextMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = NensColors.AccentAmber,
+                        unfocusedBorderColor = NensColors.HairlineStrong,
+                        focusedTextColor = NensColors.TextPrimary,
+                        unfocusedTextColor = NensColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showAddSnippetDialog = false },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = NensColors.CardSurfaceHi, contentColor = NensColors.TextPrimary),
+                    ) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            val clean = draft.trim()
+                            if (clean.isNotEmpty()) {
+                                onAddSnippet(clean)
+                                showAddSnippetDialog = false
+                            }
+                        },
+                        enabled = draft.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = NensColors.AccentAmber, contentColor = NensColors.OledBlack),
+                    ) { Text("Pin & Sync", fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -969,13 +1154,81 @@ private fun CompactQuickActionPill(
 }
 
 @Composable
+private fun SwipeableHomeSnippetCard(
+    snippet: PinnedSnippet,
+    modifier: Modifier = Modifier,
+    onCopy: () -> Unit,
+    onPush: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val view = LocalView.current
+    var dragX by remember(snippet.id) { mutableFloatStateOf(0f) }
+    NensCard(
+        modifier = modifier
+            .offset { IntOffset(dragX.roundToInt(), 0) }
+            .graphicsLayer { alpha = (1f - (abs(dragX) / 420f)).coerceIn(0.3f, 1f) }
+            .pointerInput(snippet.id) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (abs(dragX) > 150f) {
+                            HapticHelper.tap(view)
+                            onDismiss()
+                        } else {
+                            dragX = 0f
+                        }
+                    },
+                    onDragCancel = { dragX = 0f },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        dragX += amount
+                    },
+                )
+            },
+        cornerRadius = 18.dp,
+        borderColor = NensColors.AccentAmber.copy(alpha = 0.22f),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        onClick = onCopy,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = snippet.text,
+                    color = NensColors.TextPrimary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${snippet.source} · Swipe to dismiss",
+                    color = NensColors.TextMuted,
+                    fontSize = 10.sp,
+                )
+            }
+            IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = NensColors.AccentCyan, modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onPush, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Rounded.Send, contentDescription = "Push to PC", tint = NensColors.AccentEmerald, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun RecentTransferGroupedRow(
     rec: TransferRecord,
     loadThumb: suspend (TransferRecord) -> Bitmap?,
     onClick: () -> Unit,
+    onSwipeDismiss: () -> Unit = {},
 ) {
+    val view = LocalView.current
     var thumb by remember(rec.uriString, rec.timestampMs) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(rec.uriString, rec.timestampMs) { mutableStateOf(!rec.uriString.isNullOrBlank()) }
+    var dragX by remember(rec.timestampMs) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(rec.uriString, rec.timestampMs) {
         if (!rec.uriString.isNullOrBlank()) {
@@ -993,6 +1246,25 @@ private fun RecentTransferGroupedRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .offset { IntOffset(dragX.roundToInt(), 0) }
+            .graphicsLayer { alpha = (1f - (abs(dragX) / 420f)).coerceIn(0.3f, 1f) }
+            .pointerInput(rec.timestampMs) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (abs(dragX) > 160f) {
+                            HapticHelper.tap(view)
+                            onSwipeDismiss()
+                        } else {
+                            dragX = 0f
+                        }
+                    },
+                    onDragCancel = { dragX = 0f },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        dragX += amount
+                    },
+                )
+            }
             .clickable(
                 interactionSource = rowInteraction,
                 indication = null,

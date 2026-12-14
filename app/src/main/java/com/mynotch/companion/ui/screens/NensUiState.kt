@@ -9,10 +9,13 @@ import com.mynotch.companion.ConnectionRoutePref
 import com.mynotch.companion.LocalIps
 import com.mynotch.companion.MonitorInfo
 import com.mynotch.companion.PairedPcConfig
+import com.mynotch.companion.PinnedSnippet
 import com.mynotch.companion.QueuedTransferItem
 import com.mynotch.companion.RemoteFocusStatus
 import com.mynotch.companion.RemotePcStatus
+import com.mynotch.companion.RouteBenchmarkResult
 import com.mynotch.companion.RouteRecommendation
+import com.mynotch.companion.StreamBitratePreset
 import com.mynotch.companion.SystemStatsSnapshot
 import com.mynotch.companion.TransferRecord
 
@@ -38,6 +41,7 @@ data class CompanionSettingsState(
     val directTouch: Boolean = false,
     val streamSharp: Boolean = false,
     val streamPreferMjpeg: Boolean = false,
+    val streamBitratePreset: StreamBitratePreset = StreamBitratePreset.BALANCED,
     val mediaNotificationEnabled: Boolean = true,
     val appLanguage: String = "en",
 )
@@ -47,7 +51,7 @@ data class NensUiState(
     val pairedPc: PairedPcConfig? = null,
     val pairedPcs: List<PairedPcConfig> = emptyList(),
     val localIps: LocalIps = LocalIps("", ""),
-    val appVersion: String = "5.1.0",
+    val appVersion: String = "5.2.0",
     val updateChecking: Boolean = false,
     val availableUpdateTag: String? = null,
     val availableUpdateUrl: String? = null,
@@ -61,6 +65,9 @@ data class NensUiState(
     val preferredRoute: ConnectionRoutePref = ConnectionRoutePref.AUTO,
     val routeRecommendation: RouteRecommendation? = null,
     val routeProbing: Boolean = false,
+    val routeBenchmark: RouteBenchmarkResult? = null,
+    val benchmarkRunning: Boolean = false,
+    val initialLoadDone: Boolean = false,
     val lastSeenText: String = "Never",
     val encV2Active: Boolean = false,
     val isCellularOnly: Boolean = false,
@@ -78,6 +85,7 @@ data class NensUiState(
     val monitors: List<MonitorInfo> = emptyList(),
     val transferQueue: List<QueuedTransferItem> = emptyList(),
     val recentTransfers: List<TransferRecord> = emptyList(),
+    val pinnedSnippets: List<PinnedSnippet> = emptyList(),
     val screenshotPreview: Triple<Bitmap, String, String>? = null,
     val wakeInProgress: Boolean = false,
     val wakeStatusMsg: String? = null,

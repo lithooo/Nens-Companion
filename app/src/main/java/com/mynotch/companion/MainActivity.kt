@@ -38,31 +38,66 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.os.LocaleListCompat
@@ -280,6 +315,11 @@ class MainActivity : AppCompatActivity() {
                                 onCancelQueuedTransfer = { TransferQueueManager.cancel(it) },
                                 onRetryQueuedTransfer = { TransferQueueManager.retry(this@MainActivity, it) },
                                 onClearFinishedTransfers = { TransferQueueManager.clearFinished() },
+                                onCopySnippet = ::copyPinnedSnippet,
+                                onAddSnippet = ::addAndPushPinnedSnippet,
+                                onPushSnippet = ::pushPinnedSnippetToPc,
+                                onRemoveSnippet = ::removePinnedSnippet,
+                                onRemoveTransfer = ::removeTransferRecord,
                             )
 
                             1 -> RemoteScreen(
@@ -339,6 +379,10 @@ class MainActivity : AppCompatActivity() {
                                 },
                                 onTogglePreferMjpeg = { preferMjpeg ->
                                     Prefs.setStreamPreferMjpeg(this@MainActivity, preferMjpeg)
+                                    refreshStateFromPrefs()
+                                },
+                                onSelectBitratePreset = { preset ->
+                                    Prefs.setStreamBitratePreset(this@MainActivity, preset)
                                     refreshStateFromPrefs()
                                 },
                                 onToggleDirectTouch = { direct ->
@@ -429,6 +473,113 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
+                    val miniView = LocalView.current
+                    val rsMini = st.remoteStatus
+                    val activeMiniSess = rsMini?.sessions?.firstOrNull { it.sessionId == st.selectedSessionId }
+                        ?: rsMini?.sessions?.firstOrNull { it.isActive }
+                        ?: rsMini?.sessions?.firstOrNull()
+                    val miniTitle = activeMiniSess?.title?.takeIf { it.isNotBlank() } ?: rsMini?.trackTitle.orEmpty()
+                    val miniArtist = activeMiniSess?.artist?.takeIf { it.isNotBlank() } ?: rsMini?.trackArtist.orEmpty()
+                    val miniPlaying = activeMiniSess?.isPlaying ?: (rsMini?.isPlaying == true)
+                    val miniKey = "$miniTitle|$miniArtist"
+                    var dismissedMiniKey by remember { mutableStateOf<String?>(null) }
+                    var miniDragX by remember(miniKey) { mutableFloatStateOf(0f) }
+                    if (dismissedMiniKey != null && dismissedMiniKey != miniKey && miniPlaying) {
+                        dismissedMiniKey = null
+                    }
+                    val showMiniBar = st.isOnline &&
+                        curTab != 1 &&
+                        rsMini != null &&
+                        (rsMini.hasMedia || activeMiniSess != null) &&
+                        miniTitle.isNotBlank() &&
+                        miniPlaying &&
+                        dismissedMiniKey != miniKey
+
+                    AnimatedVisibility(
+                        visible = showMiniBar,
+                        enter = slideInVertically(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { it / 2 } + fadeIn(tween(180)),
+                        exit = slideOutVertically(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { it / 2 } + fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 86.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .offset { IntOffset(miniDragX.roundToInt(), 0) }
+                                .pointerInput(miniKey) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            if (abs(miniDragX) > 110f) {
+                                                HapticHelper.tap(miniView)
+                                                dismissedMiniKey = miniKey
+                                            }
+                                            miniDragX = 0f
+                                        },
+                                        onDragCancel = { miniDragX = 0f },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            miniDragX = (miniDragX + dragAmount).coerceIn(-220f, 220f)
+                                        },
+                                    )
+                                }
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { onTabSelected(1) },
+                            shape = RoundedCornerShape(20.dp),
+                            color = NensColors.CardElevated.copy(alpha = 0.96f),
+                            border = BorderStroke(0.5.dp, NensColors.HairlineStrong),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = miniTitle,
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (miniArtist.isNotBlank()) {
+                                        Text(
+                                            text = miniArtist,
+                                            color = NensColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        HapticHelper.tap(miniView)
+                                        sendRemote("play_pause")
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (miniPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play or pause",
+                                        tint = NensColors.TextPrimary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     NensSpringBottomBar(
                         items = navItems,
                         selectedIndex = curTab,
@@ -458,6 +609,9 @@ class MainActivity : AppCompatActivity() {
                             isOnline = st.isOnline,
                             routeProbing = st.routeProbing,
                             recommendation = st.routeRecommendation,
+                            benchmarkResult = st.routeBenchmark,
+                            benchmarkRunning = st.benchmarkRunning,
+                            onRunBenchmark = ::runRouteBenchmark,
                             onSelectRoute = ::selectConnectionRoute,
                             onDismiss = { showRouteSheet = false },
                         )
@@ -600,6 +754,7 @@ class MainActivity : AppCompatActivity() {
                     monitors = emptyList(),
                     selectedSessionId = "",
                     isOnline = false,
+                    routeBenchmark = null,
                 )
             }
         }
@@ -621,6 +776,7 @@ class MainActivity : AppCompatActivity() {
                 pcAudioStreaming = PcAudioStreamPlayer.isStreaming(),
                 focusStatus = MyNotchReceiverService.latestFocusStatus ?: cur.focusStatus,
                 recentTransfers = Prefs.getHistory(this),
+                pinnedSnippets = Prefs.getPinnedSnippets(this),
                 permissions = PermissionsHealthState(
                     accessibilityOk = ClipboardSyncAccessibilityService.isServiceEnabled(this),
                     overlayOk = canOverlay,
@@ -640,6 +796,7 @@ class MainActivity : AppCompatActivity() {
                     directTouch = Prefs.isDirectTouchMode(this),
                     streamSharp = Prefs.isStreamSharpMode(this),
                     streamPreferMjpeg = Prefs.isStreamPreferMjpeg(this),
+                    streamBitratePreset = Prefs.getStreamBitratePreset(this),
                     mediaNotificationEnabled = Prefs.isMediaNotificationEnabled(this),
                     appLanguage = Prefs.getAppLanguage(this),
                 ),
@@ -694,7 +851,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshRemoteStatus() {
         val cfg = Prefs.getPairedPc(this) ?: run {
-            uiState.update { it.copy(remoteStatus = null, isOnline = false, isRefreshing = false) }
+            uiState.update { it.copy(remoteStatus = null, isOnline = false, isRefreshing = false, initialLoadDone = true) }
             return
         }
         ioExec.execute {
@@ -725,6 +882,7 @@ class MainActivity : AppCompatActivity() {
                         it.copy(
                             isOnline = true,
                             isRefreshing = false,
+                            initialLoadDone = true,
                             wakeInProgress = false,
                             wakeStatusMsg = null,
                             remoteStatus = finalSt,
@@ -737,6 +895,15 @@ class MainActivity : AppCompatActivity() {
                             lastSeenText = Prefs.formatRelativeLastSeen(this),
                         )
                     }
+                    NensPcStatusWidget.updateCacheAndRefresh(
+                        ctx = this,
+                        pcName = finalSt.pcName,
+                        isOnline = true,
+                        routeLabel = finalSt.routeLabel,
+                        batteryPct = if (finalSt.hasBattery) finalSt.batteryPct else null,
+                        hasBattery = finalSt.hasBattery,
+                        batteryCharging = finalSt.batteryCharging,
+                    )
                     val selSess = finalSt.sessions.firstOrNull { it.sessionId == selId }
                         ?: finalSt.sessions.firstOrNull { it.isActive }
                         ?: finalSt.sessions.firstOrNull()
@@ -772,11 +939,18 @@ class MainActivity : AppCompatActivity() {
                     albumArt = null,
                     updateArtFile = false,
                 )
+                NensPcStatusWidget.updateCacheAndRefresh(
+                    ctx = this,
+                    pcName = cfg.pcName,
+                    isOnline = false,
+                    routeLabel = offlineLabel,
+                )
                 mainHandler.post {
                     uiState.update {
                         it.copy(
                             isOnline = false,
                             isRefreshing = false,
+                            initialLoadDone = true,
                             routeLabel = offlineLabel,
                             lastSeenText = Prefs.formatRelativeLastSeen(this),
                             wakeStatusMsg = err.message,
@@ -1008,6 +1182,14 @@ class MainActivity : AppCompatActivity() {
         ioExec.execute {
             runCatching { HybridClient.fetchSystemStats(this, cfg) }
                 .onSuccess { stats ->
+                    NensPcStatusWidget.updateCacheAndRefresh(
+                        ctx = this,
+                        pcName = cfg.pcName,
+                        isOnline = true,
+                        routeLabel = uiState.value.routeLabel.removePrefix("Connected · "),
+                        cpuPct = stats.cpuPct,
+                        ramPct = stats.ramPct,
+                    )
                     mainHandler.post { uiState.update { it.copy(systemStats = stats) } }
                 }
         }
@@ -1658,6 +1840,67 @@ class MainActivity : AppCompatActivity() {
             }, delays[idx])
         }
         attempt(0)
+    }
+
+    private fun runRouteBenchmark() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        if (uiState.value.benchmarkRunning) return
+        uiState.update { it.copy(benchmarkRunning = true) }
+        ioExec.execute {
+            val res = runCatching { HybridClient.benchmarkAllRoutes(this, cfg) }.getOrNull()
+            mainHandler.post {
+                uiState.update {
+                    it.copy(
+                        routeBenchmark = res ?: it.routeBenchmark,
+                        benchmarkRunning = false,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun copyPinnedSnippet(snippet: PinnedSnippet) {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Nens Snippet", snippet.text))
+        toast("Copied snippet ✓")
+    }
+
+    private fun addAndPushPinnedSnippet(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        Prefs.addPinnedSnippet(this, clean, "phone")
+        refreshStateFromPrefs()
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            toast("Snippet pinned locally ✓")
+            return
+        }
+        ioExec.execute {
+            runCatching { HybridClient.sendClipboardTextToPc(this, cfg, clean, pin = true) }
+                .onSuccess { route -> mainHandler.post { toast("Pinned to PC · $route ✓") } }
+                .onFailure { mainHandler.post { toast("Pinned locally (PC offline)") } }
+        }
+    }
+
+    private fun pushPinnedSnippetToPc(snippet: PinnedSnippet) {
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            toast("Pair a PC first")
+            return
+        }
+        ioExec.execute {
+            runCatching { HybridClient.sendClipboardTextToPc(this, cfg, snippet.text, pin = true) }
+                .onSuccess { route -> mainHandler.post { toast("Pinned to PC · $route ✓") } }
+                .onFailure { err -> mainHandler.post { toast("Push failed: ${err.message}") } }
+        }
+    }
+
+    private fun removePinnedSnippet(snippet: PinnedSnippet) {
+        Prefs.removePinnedSnippet(this, snippet.id)
+        refreshStateFromPrefs()
+    }
+
+    private fun removeTransferRecord(record: TransferRecord) {
+        Prefs.removeHistoryItem(this, record.timestampMs)
+        refreshStateFromPrefs()
     }
 
     private fun toast(msg: String) {

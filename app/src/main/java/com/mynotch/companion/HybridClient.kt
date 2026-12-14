@@ -1684,12 +1684,17 @@ object HybridClient {
         return bytes.toString(Charsets.UTF_8) to route
     }
 
-    fun sendClipboardTextToPc(ctx: Context, cfg: PairedPcConfig, text: String): String {
-        val body = JSONObject()
+    fun sendClipboardTextToPc(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        text: String,
+        pin: Boolean = false,
+    ): String {
+        val obj = JSONObject()
             .put("text", text)
             .put("phone_name", NetworkHelper.deviceName())
-            .toString()
-            .toByteArray(Charsets.UTF_8)
+        if (pin) obj.put("pin", true)
+        val body = obj.toString().toByteArray(Charsets.UTF_8)
         val (_, route) = sendHttpRequest(cfg, "POST", "/clipboard", "application/json", body)
         Prefs.setLastRouteStatus(ctx, "Connected · $route")
         return route
@@ -2123,6 +2128,92 @@ object HybridClient {
         }
     }
 
+    private fun pingSingleHostMs(cfg: PairedPcConfig, host: String, port: Int, routeLabel: String): Long? {
+        if (host.isBlank()) return null
+        val t0 = SystemClock.elapsedRealtime()
+        var s: Socket? = null
+        return try {
+            s = Socket().apply {
+                soTimeout = 1_200
+                connect(InetSocketAddress(host, port), 1_200)
+            }
+            val key = CryptoHelper.deriveKey(cfg.token)
+            val ts = CryptoHelper.currentUnixSecs()
+            val nonce = CryptoHelper.generateNonce12()
+            val hdr = buildString {
+                append("GET /ping HTTP/1.1\r\n")
+                append("Host: $host:$port\r\n")
+                append("Authorization: Bearer ${cfg.token}\r\n")
+                append("Content-Length: 0\r\n")
+                append("X-Nens-Enc: aes256gcm-v2\r\n")
+                append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                append("X-Nens-Ts: $ts\r\n")
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.UTF_8)
+            val os = s.getOutputStream()
+            os.write(hdr)
+            os.flush()
+            val inp = s.getInputStream().buffered(4096)
+            val respHdr = readHeaderBlock(inp) ?: return null
+            val status = parseHttpStatusCode(respHdr)
+            if (status in 200..299) {
+                (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+            } else {
+                NensLog.w("Benchmark", "$routeLabel returned HTTP $status")
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { s?.close() }
+        }
+    }
+
+    fun benchmarkAllRoutes(ctx: Context, cfg: PairedPcConfig): RouteBenchmarkResult {
+        val usbRef = AtomicReference<Long?>(null)
+        val wifiRef = AtomicReference<Long?>(null)
+        val tsRef = AtomicReference<Long?>(null)
+        val cellularOnly = NetworkHelper.isCellularOnly(ctx)
+
+        val latch = java.util.concurrent.CountDownLatch(3)
+        Thread({
+            usbRef.set(pingSingleHostMs(cfg, "127.0.0.1", cfg.pcPort, "USB ADB"))
+            latch.countDown()
+        }, "NensBenchUsb").start()
+        Thread({
+            if (!cellularOnly && cfg.pcLanIp.isNotBlank()) {
+                wifiRef.set(pingSingleHostMs(cfg, cfg.pcLanIp.trim(), cfg.pcPort, "Local Wi-Fi"))
+            }
+            latch.countDown()
+        }, "NensBenchWifi").start()
+        Thread({
+            if (cfg.pcTailscaleIp.isNotBlank()) {
+                tsRef.set(pingSingleHostMs(cfg, cfg.pcTailscaleIp.trim(), cfg.pcPort, "Tailscale"))
+            }
+            latch.countDown()
+        }, "NensBenchTs").start()
+
+        runCatching { latch.await(1_600L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        val usbMs = usbRef.get()
+        val wifiMs = wifiRef.get()
+        val tsMs = tsRef.get()
+
+        val candidates = listOfNotNull(
+            usbMs?.let { Triple("USB ADB", ConnectionRoutePref.LOCAL_WIFI, it) },
+            wifiMs?.let { Triple("Local Wi-Fi", ConnectionRoutePref.LOCAL_WIFI, it) },
+            tsMs?.let { Triple("Tailscale", ConnectionRoutePref.TAILSCALE, it) },
+        )
+        val fastest = candidates.minByOrNull { it.third }
+        return RouteBenchmarkResult(
+            usbMs = usbMs,
+            wifiMs = wifiMs,
+            tailscaleMs = tsMs,
+            fastestRoute = fastest?.second,
+            fastestLabel = fastest?.first,
+            timestampMs = System.currentTimeMillis(),
+        )
+    }
+
     fun measurePingMs(ctx: Context, cfg: PairedPcConfig): Pair<String, Long> {
         val t0 = SystemClock.elapsedRealtime()
         val route = try {
@@ -2319,6 +2410,48 @@ object HybridClient {
             error(o.optString("error", "Failed moving item to Recycle Bin"))
         }
         return route
+    }
+
+    fun deletePcFilesBatch(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPaths: List<String>,
+    ): String {
+        val arr = JSONArray()
+        relPaths.forEach { arr.put(it) }
+        val body = JSONObject()
+            .put("root", root)
+            .put("paths", arr)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/files/delete", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed batch deleting items"))
+        }
+        return route
+    }
+
+    fun zipPcFilesBatch(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPaths: List<String>,
+    ): Pair<String, String> {
+        val arr = JSONArray()
+        relPaths.forEach { arr.put(it) }
+        val body = JSONObject()
+            .put("root", root)
+            .put("paths", arr)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (respBody, route) = sendHttpRequest(cfg, "POST", "/remote/files/zip", "application/json", body, ctx = ctx)
+        val o = JSONObject(respBody)
+        if (!o.optBoolean("ok", false)) {
+            error(o.optString("error", "Failed zipping files on PC"))
+        }
+        return o.optString("path", "Nens_Batch.zip") to route
     }
 
     fun openPcFileOnPc(
@@ -2881,6 +3014,7 @@ object HybridClient {
         onMjpegFrame: (Bitmap) -> Unit,
         onBandwidth: ((bytesPerSec: Double, totalBytes: Long) -> Unit)? = null,
         onError: (String) -> Unit,
+        bitratePreset: StreamBitratePreset = StreamBitratePreset.BALANCED,
     ) {
         val myGlobalGen: Long
         synchronized(activeStreamLock) {
@@ -2902,21 +3036,21 @@ object HybridClient {
                         val isTs = ep.routeLabel.contains("Tailscale", ignoreCase = true)
                         val maxFps = when {
                             isCf -> 15
-                            isTs -> 30
-                            sharpQuality -> 30
-                            else -> 60
+                            isTs -> minOf(30, bitratePreset.maxFps)
+                            sharpQuality -> minOf(30, bitratePreset.maxFps)
+                            else -> bitratePreset.maxFps
                         }
                         val widthPx = when {
                             isCf -> 854
-                            isTs -> if (sharpQuality) 1280 else 960
-                            sharpQuality -> 1440
-                            else -> 960
+                            isTs -> minOf(if (sharpQuality) 1280 else 960, bitratePreset.maxWidth)
+                            sharpQuality -> maxOf(1440, bitratePreset.maxWidth)
+                            else -> bitratePreset.maxWidth
                         }
                         val bitrate = when {
-                            isCf -> 800_000
-                            isTs -> 2_500_000
-                            sharpQuality -> 6_000_000
-                            else -> 4_000_000
+                            isCf -> minOf(800_000, bitratePreset.h264Bitrate)
+                            isTs -> minOf(2_500_000, bitratePreset.h264Bitrate)
+                            sharpQuality -> maxOf(6_000_000, bitratePreset.h264Bitrate)
+                            else -> bitratePreset.h264Bitrate
                         }
                         "/remote/screen/h264?monitor=$monitorIndex&w=$widthPx&max_fps=$maxFps&bitrate=$bitrate"
                     },
@@ -2961,9 +3095,9 @@ object HybridClient {
         }
 
         if (stopFlag.get() || activeStreamGen.get() != myGlobalGen) return
-        val mjpegQ = if (sharpQuality) 82 else 45
-        val mjpegFps = if (sharpQuality) 15 else 22
-        val mjpegW = if (sharpQuality) 1440 else 854
+        val mjpegQ = if (sharpQuality) maxOf(82, bitratePreset.mjpegQuality) else bitratePreset.mjpegQuality
+        val mjpegFps = if (sharpQuality) 15 else minOf(22, bitratePreset.maxFps)
+        val mjpegW = if (sharpQuality) maxOf(1440, bitratePreset.maxWidth) else bitratePreset.maxWidth
         bwMeter?.reset()
         streamMjpegScreenInternal(
             cfg = cfg,

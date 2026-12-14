@@ -13,9 +13,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -85,6 +87,7 @@ import com.mynotch.companion.ui.theme.nensTactilePress
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NensCard(
     modifier: Modifier = Modifier,
@@ -93,27 +96,29 @@ fun NensCard(
     borderColor: Color = NensColors.HairlineRim,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val resolvedBg by animateColorAsState(
-        targetValue = if (onClick != null && pressed) NensColors.CardPressed else containerColor,
+        targetValue = if ((onClick != null || onLongClick != null) && pressed) NensColors.CardPressed else containerColor,
         animationSpec = tween(120),
         label = "cardBg",
     )
     Surface(
         modifier = modifier
             .then(
-                if (onClick != null) {
+                if (onClick != null || onLongClick != null) {
                     Modifier
                         .nensTactilePress(interactionSource = interactionSource, pressedScale = 0.96f)
                         .clip(shape)
-                        .clickable(
+                        .combinedClickable(
                             interactionSource = interactionSource,
                             indication = null,
-                            onClick = onClick,
+                            onClick = { onClick?.invoke() },
+                            onLongClick = onLongClick,
                         )
                 } else {
                     Modifier.clip(shape)
@@ -860,6 +865,12 @@ fun NensStatusPill(
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "dotAlpha",
     )
+    val scaleState = pulse.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "dotScale",
+    )
 
     Surface(
         modifier = modifier,
@@ -876,6 +887,9 @@ fun NensStatusPill(
                     .size(7.dp)
                     .graphicsLayer {
                         alpha = if (isPaired && isOnline) alphaState.value else 1f
+                        val s = if (isPaired && isOnline) scaleState.value else 1f
+                        scaleX = s
+                        scaleY = s
                     }
                     .clip(CircleShape)
                     .background(dotColor),
@@ -943,5 +957,41 @@ fun NensPillChip(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/**
+ * Subtle pure-OLED `#000000` top and bottom edge fade masks so scrolling cards glide smoothly
+ * underneath the status bar and floating bottom navigation pill.
+ */
+@Composable
+fun NensEdgeFadeOverlay(
+    modifier: Modifier = Modifier,
+    topHeight: Dp = 18.dp,
+    bottomHeight: Dp = 88.dp,
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(topHeight)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(NensColors.OledBlack, Color.Transparent)
+                    )
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bottomHeight)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, NensColors.OledBlack.copy(alpha = 0.92f))
+                    )
+                ),
+        )
     }
 }

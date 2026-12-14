@@ -10,6 +10,7 @@
 
 # Jetpack Glance AppWidget & DataStore Protobuf
 -keep class androidx.glance.** { *; }
+-keep class * implements androidx.glance.appwidget.action.ActionCallback { *; }
 -keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
 
 -dontwarn java.awt.**

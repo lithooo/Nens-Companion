@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -39,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,6 +65,7 @@ import androidx.compose.ui.window.Dialog
 import com.mynotch.companion.ConnectionRoutePref
 import com.mynotch.companion.PairedPcConfig
 import com.mynotch.companion.R
+import com.mynotch.companion.RouteBenchmarkResult
 import com.mynotch.companion.RouteRecommendation
 import com.mynotch.companion.ui.theme.MotionSpecs
 import com.mynotch.companion.ui.theme.NensColors
@@ -249,6 +253,9 @@ fun ObsidianRouteSwitcherSheet(
     isOnline: Boolean,
     routeProbing: Boolean,
     recommendation: RouteRecommendation?,
+    benchmarkResult: RouteBenchmarkResult? = null,
+    benchmarkRunning: Boolean = false,
+    onRunBenchmark: () -> Unit = {},
     onSelectRoute: (ConnectionRoutePref) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -348,6 +355,97 @@ fun ObsidianRouteSwitcherSheet(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // 1-Tap 3-Route Latency Benchmark Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = NensColors.CardSurfaceHi,
+                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "3-Route Latency Benchmark",
+                                color = NensColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = benchmarkResult?.fastestLabel?.let { "Fastest: $it" }
+                                    ?: "Ping USB ADB, Local Wi-Fi & Tailscale in parallel",
+                                color = if (benchmarkResult?.fastestLabel != null) NensColors.AccentEmerald else NensColors.TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRunBenchmark,
+                            enabled = !benchmarkRunning,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            if (benchmarkRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = NensColors.AccentCyan,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Speed,
+                                    contentDescription = null,
+                                    tint = NensColors.AccentCyan,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (benchmarkRunning) "Pinging..." else "Benchmark All Routes",
+                                color = NensColors.AccentCyan,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    if (benchmarkResult != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BenchmarkLatencyBadge(
+                                label = "USB ADB",
+                                icon = Icons.Rounded.Usb,
+                                ms = benchmarkResult.usbMs,
+                                isFastest = benchmarkResult.fastestLabel == "USB ADB",
+                                modifier = Modifier.weight(1f),
+                            )
+                            BenchmarkLatencyBadge(
+                                label = "Wi-Fi",
+                                icon = Icons.Rounded.Wifi,
+                                ms = benchmarkResult.wifiMs,
+                                isFastest = benchmarkResult.fastestLabel == "Local Wi-Fi",
+                                modifier = Modifier.weight(1f),
+                            )
+                            BenchmarkLatencyBadge(
+                                label = "Tailscale",
+                                icon = Icons.Rounded.Hub,
+                                ms = benchmarkResult.tailscaleMs,
+                                isFastest = benchmarkResult.fastestLabel == "Tailscale",
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -454,6 +552,31 @@ fun ObsidianRouteSwitcherSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        val rowBenchMs = when (row.pref) {
+                            ConnectionRoutePref.LOCAL_WIFI -> benchmarkResult?.wifiMs
+                            ConnectionRoutePref.TAILSCALE -> benchmarkResult?.tailscaleMs
+                            else -> null
+                        }
+                        val isFastestRow = benchmarkResult?.fastestRoute == row.pref && row.pref != ConnectionRoutePref.AUTO
+                        if (rowBenchMs != null) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isFastestRow) NensColors.AccentEmerald.copy(alpha = 0.16f) else NensColors.CardSurface,
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    if (isFastestRow) NensColors.AccentEmerald.copy(alpha = 0.45f) else NensColors.HairlineRim,
+                                ),
+                            ) {
+                                Text(
+                                    text = "${rowBenchMs}ms",
+                                    style = TabularStyle,
+                                    color = if (isFastestRow) NensColors.AccentEmerald else NensColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
                         if (isSelected) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
@@ -477,6 +600,43 @@ private data class RouteRowSpec(
     val subtitle: String,
     val configured: Boolean,
 )
+
+@Composable
+private fun BenchmarkLatencyBadge(
+    label: String,
+    icon: ImageVector,
+    ms: Long?,
+    isFastest: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val accent = when {
+        isFastest -> NensColors.AccentEmerald
+        ms != null -> NensColors.AccentCyan
+        else -> NensColors.TextMuted
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = if (isFastest) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.CardSurface,
+        border = BorderStroke(0.5.dp, if (isFastest) NensColors.AccentEmerald.copy(alpha = 0.45f) else NensColors.HairlineRim),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Icon(imageVector = icon, contentDescription = label, tint = accent, modifier = Modifier.size(14.dp))
+            Text(text = label, color = NensColors.TextSecondary, fontSize = 10.sp, maxLines = 1)
+            Text(
+                text = ms?.let { "${it}ms" } ?: "N/A",
+                style = TabularStyle,
+                color = accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
 
 @Composable
 fun ScreenshotPreviewDialog(

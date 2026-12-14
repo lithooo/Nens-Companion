@@ -297,8 +297,8 @@ class ContinuityCameraActivity : AppCompatActivity() {
      * falling back safely to full frame when background vs document contrast is subtle.
      */
     private fun autoCropDocument(src: Bitmap): Bitmap {
-        val sw = 160
-        val sh = ((src.height.toFloat() / src.width.coerceAtLeast(1)) * sw).toInt().coerceIn(40, 240)
+        val sw = 240
+        val sh = ((src.height.toFloat() / src.width.coerceAtLeast(1)) * sw).toInt().coerceIn(60, 360)
         val small = Bitmap.createScaledBitmap(src, sw, sh, true)
         val px = IntArray(sw * sh)
         small.getPixels(px, 0, sw, 0, 0, sw, sh)
@@ -315,8 +315,8 @@ class ContinuityCameraActivity : AppCompatActivity() {
             if (lum > maxL) maxL = lum
         }
         val span = maxL - minL
-        if (span < 35f) return src
-        val thresh = minL + span * 0.48f
+        if (span < 30f) return src
+        val thresh = minL + span * 0.42f
 
         var top = 0
         var bottom = sh - 1
@@ -333,12 +333,12 @@ class ContinuityCameraActivity : AppCompatActivity() {
             for (y in 0 until sh) if (luma[y * sw + x] >= thresh) cnt++
             return cnt.toFloat() / sh
         }
-        while (top < sh / 3 && rowBrightRatio(top) < 0.22f) top++
-        while (bottom > sh * 2 / 3 && rowBrightRatio(bottom) < 0.22f) bottom--
-        while (left < sw / 3 && colBrightRatio(left) < 0.22f) left++
-        while (right > sw * 2 / 3 && colBrightRatio(right) < 0.22f) right--
+        while (top < sh / 3 && rowBrightRatio(top) < 0.20f) top++
+        while (bottom > sh * 2 / 3 && rowBrightRatio(bottom) < 0.20f) bottom--
+        while (left < sw / 3 && colBrightRatio(left) < 0.20f) left++
+        while (right > sw * 2 / 3 && colBrightRatio(right) < 0.20f) right--
 
-        val pad = 3
+        val pad = 4
         left = (left - pad).coerceAtLeast(0)
         top = (top - pad).coerceAtLeast(0)
         right = (right + pad).coerceAtMost(sw - 1)
@@ -562,6 +562,20 @@ class ContinuityCameraActivity : AppCompatActivity() {
                                     onSelectDocMode()
                                 },
                             )
+                            if (scanDocMode) {
+                                val isBw = docOutputMode == DocOutputMode.BW_DOC
+                                NensPillChip(
+                                    label = if (isBw) "B&W" else "Color",
+                                    selected = isBw,
+                                    accent = NensColors.AccentAmber,
+                                    onClick = {
+                                        HapticHelper.tap(view)
+                                        onSelectDocOutputMode(
+                                            if (isBw) DocOutputMode.COLOR else DocOutputMode.BW_DOC
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }

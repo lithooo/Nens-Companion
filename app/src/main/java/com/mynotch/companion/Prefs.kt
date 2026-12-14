@@ -26,6 +26,32 @@ data class TransferRecord(
     val mimeType: String? = null,
 )
 
+data class PinnedSnippet(
+    val id: String,
+    val text: String,
+    val source: String = "Phone",
+    val createdMs: Long = System.currentTimeMillis(),
+)
+
+enum class StreamBitratePreset(
+    val key: String,
+    val label: String,
+    val h264Bitrate: Int,
+    val mjpegQuality: Int,
+    val maxWidth: Int,
+    val maxFps: Int,
+) {
+    LOW("low", "Low", 1_500_000, 42, 854, 30),
+    BALANCED("balanced", "Balanced", 4_000_000, 62, 1080, 60),
+    ULTRA("ultra", "Ultra", 8_000_000, 84, 1440, 60),
+    ;
+
+    companion object {
+        fun fromKey(k: String?): StreamBitratePreset =
+            entries.firstOrNull { it.key.equals(k?.trim(), ignoreCase = true) } ?: BALANCED
+    }
+}
+
 object Prefs {
     private const val PREF_NAME = "mynotch_companion_prefs"
     private const val KEY_PC_JSON = "paired_pc_json"
@@ -58,6 +84,8 @@ object Prefs {
     private const val KEY_NOTES_DIRTY_PREFIX = "notes_dirty_v1_"
     private const val KEY_PREFERRED_ROUTE = "preferred_connection_route"
     private const val KEY_MEDIA_NOTIF_ENABLED = "pc_media_notification_enabled"
+    private const val KEY_STREAM_BITRATE_PRESET = "live_stream_bitrate_preset"
+    private const val KEY_PINNED_SNIPPETS = "pinned_snippets_vault_json"
 
     private fun serializePc(cfg: PairedPcConfig): JSONObject {
         val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
@@ -268,6 +296,27 @@ object Prefs {
             }
             out
         }.getOrDefault(emptyList())
+    }
+
+    fun removeHistoryItem(ctx: Context, timestampMs: Long) {
+        val list = getHistory(ctx).filterNot { it.timestampMs == timestampMs }
+        val arr = JSONArray()
+        for (it in list) {
+            arr.put(
+                JSONObject()
+                    .put("dir", it.direction)
+                    .put("name", it.fileName)
+                    .put("bytes", it.bytes)
+                    .put("route", it.route)
+                    .put("ts", it.timestampMs)
+                    .put("uri", it.uriString ?: "")
+                    .put("mime", it.mimeType ?: "")
+            )
+        }
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HISTORY, arr.toString())
+            .apply()
     }
 
     fun isNotifForwardEnabled(ctx: Context): Boolean =
@@ -547,6 +596,100 @@ object Prefs {
             .edit()
             .putBoolean(KEY_MEDIA_NOTIF_ENABLED, enabled)
             .apply()
+    }
+
+    fun getStreamBitratePreset(ctx: Context): StreamBitratePreset =
+        StreamBitratePreset.fromKey(
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_STREAM_BITRATE_PRESET, StreamBitratePreset.BALANCED.key)
+        )
+
+    fun setStreamBitratePreset(ctx: Context, preset: StreamBitratePreset) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_STREAM_BITRATE_PRESET, preset.key)
+            .apply()
+    }
+
+    fun getPinnedSnippets(ctx: Context): List<PinnedSnippet> {
+        val raw = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PINNED_SNIPPETS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val txt = o.optString("text", "")
+                    if (txt.isBlank()) continue
+                    add(
+                        PinnedSnippet(
+                            id = o.optString("id", "").ifBlank { "s_$i" },
+                            text = txt,
+                            source = o.optString("source", "Phone"),
+                            createdMs = o.optLong("created_ms", 0L),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePinnedSnippets(ctx: Context, list: List<PinnedSnippet>) {
+        val arr = JSONArray()
+        list.take(32).forEach { s ->
+            arr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("text", s.text)
+                    .put("source", s.source)
+                    .put("created_ms", s.createdMs)
+            )
+        }
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PINNED_SNIPPETS, arr.toString())
+            .apply()
+    }
+
+    fun addPinnedSnippet(ctx: Context, text: String, source: String = "Phone"): List<PinnedSnippet> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return getPinnedSnippets(ctx)
+        val cur = getPinnedSnippets(ctx).filterNot { it.text == clean }.toMutableList()
+        cur.add(0, PinnedSnippet(id = "snip_${System.currentTimeMillis()}", text = clean, source = source, createdMs = System.currentTimeMillis()))
+        val trimmed = cur.take(32)
+        savePinnedSnippets(ctx, trimmed)
+        return trimmed
+    }
+
+    fun removePinnedSnippet(ctx: Context, id: String): List<PinnedSnippet> {
+        val next = getPinnedSnippets(ctx).filterNot { it.id == id }
+        savePinnedSnippets(ctx, next)
+        return next
+    }
+
+    fun mergeRemotePinnedSnippets(ctx: Context, remoteItems: List<RemoteClipboardItem>): List<PinnedSnippet> {
+        val cur = getPinnedSnippets(ctx).toMutableList()
+        var changed = false
+        for (item in remoteItems) {
+            if (!item.pinned) continue
+            val txt = item.text.ifBlank { item.preview }.trim()
+            if (txt.isEmpty()) continue
+            if (cur.none { it.text == txt }) {
+                cur.add(
+                    PinnedSnippet(
+                        id = "pc_${item.id}",
+                        text = txt,
+                        source = "PC",
+                        createdMs = if (item.timestampSecs > 0L) item.timestampSecs * 1000L else System.currentTimeMillis(),
+                    )
+                )
+                changed = true
+            }
+        }
+        if (changed) {
+            savePinnedSnippets(ctx, cur.take(32))
+        }
+        return cur.take(32)
     }
 
     private fun notesScopeSuffix(pcToken: String): String =

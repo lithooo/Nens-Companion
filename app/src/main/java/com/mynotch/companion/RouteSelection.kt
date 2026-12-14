@@ -25,6 +25,15 @@ data class RouteProbeResult(
     val error: String? = null,
 )
 
+data class RouteBenchmarkResult(
+    val usbMs: Long? = null,
+    val wifiMs: Long? = null,
+    val tailscaleMs: Long? = null,
+    val fastestRoute: ConnectionRoutePref? = null,
+    val fastestLabel: String? = null,
+    val timestampMs: Long = 0L,
+)
+
 data class RouteRecommendation(
     val failedRoute: ConnectionRoutePref,
     val recommendedRoute: ConnectionRoutePref?,

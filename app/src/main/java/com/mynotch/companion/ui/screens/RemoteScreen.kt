@@ -107,6 +107,7 @@ import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
 import com.mynotch.companion.ui.components.NensControlCenterSlider
+import com.mynotch.companion.ui.components.NensEdgeFadeOverlay
 import com.mynotch.companion.ui.components.NensIconButton
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.OdometerText
@@ -211,14 +212,15 @@ fun RemoteScreen(
                     onRetry = onRetryOnline,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -596,6 +598,8 @@ fun RemoteScreen(
                             }
                         }
                     }
+                }
+                    NensEdgeFadeOverlay()
                 }
             }
         }

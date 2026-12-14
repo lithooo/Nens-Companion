@@ -77,6 +77,7 @@ import com.mynotch.companion.NetworkHelper
 import com.mynotch.companion.Prefs
 import com.mynotch.companion.R
 import com.mynotch.companion.StreamBandwidthMeter
+import com.mynotch.companion.StreamBitratePreset
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
@@ -104,6 +105,7 @@ fun TrackpadScreen(
     onRefreshMonitors: () -> Unit,
     onToggleSharp: (Boolean) -> Unit,
     onTogglePreferMjpeg: (Boolean) -> Unit,
+    onSelectBitratePreset: (StreamBitratePreset) -> Unit = {},
     onToggleDirectTouch: (Boolean) -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onOpenFullscreen: (startScreen: Boolean, monitorIdx: Int) -> Unit,
@@ -117,6 +119,7 @@ fun TrackpadScreen(
     var directTouch by remember(state.settings.directTouch) { mutableStateOf(state.settings.directTouch) }
     var sharpQuality by remember(state.settings.streamSharp) { mutableStateOf(state.settings.streamSharp) }
     var preferMjpeg by remember(state.settings.streamPreferMjpeg) { mutableStateOf(state.settings.streamPreferMjpeg) }
+    var bitratePreset by remember(state.settings.streamBitratePreset) { mutableStateOf(state.settings.streamBitratePreset) }
     var sensFloat by remember(state.settings.trackpadSensitivity) { mutableFloatStateOf(state.settings.trackpadSensitivity) }
     var kbController by remember { mutableStateOf<NetworkHelper.RemoteKeyboardController?>(null) }
 
@@ -194,6 +197,7 @@ fun TrackpadScreen(
         val sharp = sharpQuality
         val mjpegOnly = preferMjpeg
         val mon = monitorIdx
+        val preset = bitratePreset
         thread(start = true, isDaemon = true, name = "NensComposeInlineStream") {
             HybridClient.streamScreenSmart(
                 cfg = cfg,
@@ -253,11 +257,12 @@ fun TrackpadScreen(
                         }
                     }
                 },
+                bitratePreset = preset,
             )
         }
     }
 
-    DisposableEffect(isActiveTab, screenOn, monitorIdx, sharpQuality, preferMjpeg) {
+    DisposableEffect(isActiveTab, screenOn, monitorIdx, sharpQuality, preferMjpeg, bitratePreset) {
         if (!isActiveTab) {
             if (screenOn) screenOn = false
             stopStream()
@@ -409,6 +414,17 @@ fun TrackpadScreen(
                     onTogglePreferMjpeg(preferMjpeg)
                 },
             )
+            StreamBitratePreset.entries.forEach { preset ->
+                NensPillChip(
+                    label = preset.label,
+                    selected = bitratePreset == preset,
+                    accent = NensColors.AccentAmber,
+                    onClick = {
+                        bitratePreset = preset
+                        onSelectBitratePreset(preset)
+                    },
+                )
+            }
             NensPillChip(
                 label = if (directTouch) "Direct" else "Pad",
                 selected = directTouch,
@@ -520,6 +536,9 @@ fun TrackpadScreen(
                     var lastMidY = 0f
                     var downTime = 0L
                     var maxPtrs = 0
+                    var threeStartX = 0f
+                    var threeStartY = 0f
+                    var threeTriggered = false
                     var moved = false
                     var dragHold = false
                     var lastTapUpMs = 0L
@@ -600,6 +619,7 @@ fun TrackpadScreen(
                                 lastX = ev.x; lastY = ev.y
                                 downTime = SystemClock.uptimeMillis()
                                 maxPtrs = 1
+                                threeTriggered = false
                                 moved = false
                                 val now = downTime
                                 if (now - lastTapUpMs < 280L && hypot(ev.x - lastTapUpX, ev.y - lastTapUpY) < 55f * dp) {
@@ -622,13 +642,37 @@ fun TrackpadScreen(
                                 if (ev.pointerCount >= 2) {
                                     lastMidY = (ev.getY(0) + ev.getY(1)) * 0.5f
                                 }
+                                if (ev.pointerCount == 3) {
+                                    threeStartX = (ev.getX(0) + ev.getX(1) + ev.getX(2)) / 3f
+                                    threeStartY = (ev.getY(0) + ev.getY(1) + ev.getY(2)) / 3f
+                                    threeTriggered = false
+                                }
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 maxPtrs = maxOf(maxPtrs, ev.pointerCount)
                                 if (dragHold && ev.pointerCount == 1) {
                                     halo.setHalo(true, ev.x, ev.y)
                                 }
-                                if (ev.pointerCount >= 2) {
+                                if (ev.pointerCount == 3) {
+                                    if (!threeTriggered) {
+                                        val cx = (ev.getX(0) + ev.getX(1) + ev.getX(2)) / 3f
+                                        val cy = (ev.getY(0) + ev.getY(1) + ev.getY(2)) / 3f
+                                        val dx = cx - threeStartX
+                                        val dy = cy - threeStartY
+                                        val threshold = 44f * dp
+                                        if (abs(dy) > threshold && abs(dy) > abs(dx) && dy < 0f) {
+                                            threeTriggered = true
+                                            moved = true
+                                            HapticHelper.tap(v)
+                                            ensureSocket()?.sendCombo("win+tab")
+                                        } else if (abs(dx) > threshold && abs(dx) > abs(dy)) {
+                                            threeTriggered = true
+                                            moved = true
+                                            HapticHelper.tap(v)
+                                            ensureSocket()?.sendCombo(if (dx < 0f) "ctrl+win+right" else "ctrl+win+left")
+                                        }
+                                    }
+                                } else if (ev.pointerCount >= 2) {
                                     val midY = (ev.getY(0) + ev.getY(1)) * 0.5f
                                     val dy = midY - lastMidY
                                     lastMidY = midY
@@ -650,7 +694,11 @@ fun TrackpadScreen(
                             }
                             MotionEvent.ACTION_POINTER_UP -> {
                                 val elapsed = SystemClock.uptimeMillis() - downTime
-                                if (!moved && maxPtrs >= 2 && ev.pointerCount == 2 && elapsed < 360L) {
+                                if (!moved && maxPtrs == 3 && ev.pointerCount == 3 && !threeTriggered && elapsed < 360L) {
+                                    moved = true
+                                    HapticHelper.tap(v)
+                                    ensureSocket()?.sendClick("middle")
+                                } else if (!moved && maxPtrs == 2 && ev.pointerCount == 2 && elapsed < 360L) {
                                     moved = true
                                     HapticHelper.tap(v)
                                     ensureSocket()?.sendClick("right")
@@ -664,7 +712,11 @@ fun TrackpadScreen(
                                     halo.setHalo(false, 0f, 0f)
                                     ensureSocket()?.sendMouseUp("left")
                                 } else if (ev.actionMasked == MotionEvent.ACTION_UP && !moved && elapsed < 280L) {
-                                    val btn = if (maxPtrs >= 2) "right" else "left"
+                                    val btn = when {
+                                        maxPtrs == 3 -> "middle"
+                                        maxPtrs >= 2 -> "right"
+                                        else -> "left"
+                                    }
                                     HapticHelper.tap(v)
                                     ensureSocket()?.sendClick(btn)
                                     if (btn == "left") {

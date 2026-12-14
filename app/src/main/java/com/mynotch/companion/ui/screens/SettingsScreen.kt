@@ -66,6 +66,7 @@ import com.mynotch.companion.R
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
+import com.mynotch.companion.ui.components.NensEdgeFadeOverlay
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.OdometerText
 import com.mynotch.companion.ui.theme.MotionSpecs
@@ -110,10 +111,14 @@ fun SettingsScreen(
     var testLabExpanded by remember { mutableStateOf(false) }
     var sensLive by remember(sets.trackpadSensitivity) { mutableFloatStateOf(sets.trackpadSensitivity) }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack),
+    ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(NensColors.OledBlack)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
@@ -819,6 +824,8 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+        NensEdgeFadeOverlay()
     }
 
     if (showUnpairConfirm) {

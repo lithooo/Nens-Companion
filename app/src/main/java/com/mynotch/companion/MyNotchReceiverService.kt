@@ -62,6 +62,7 @@ class MyNotchReceiverService : Service() {
         const val ACTION_MEDIA_PLAY_PAUSE = "com.mynotch.companion.MEDIA_PLAY_PAUSE"
         const val ACTION_MEDIA_NEXT = "com.mynotch.companion.MEDIA_NEXT"
         const val ACTION_MEDIA_DISMISSED = "com.mynotch.companion.MEDIA_DISMISSED"
+        const val ACTION_FOCUS_PAUSE = "com.mynotch.companion.FOCUS_PAUSE"
         @Volatile
         var pcFocusDndActive: Boolean = false
         @Volatile
@@ -72,12 +73,16 @@ class MyNotchReceiverService : Service() {
         fun updateLatestFocusStatus(focus: RemoteFocusStatus) {
             latestFocusStatus = focus
             pcFocusDndActive = focus.deepFocus
+            activeInstance?.syncFocusNotification(focus)
         }
         private const val CH_SERVICE = "mynotch_sync_service"
         private const val CH_TRANSFER = "mynotch_transfers"
         private const val CH_MEDIA = "mynotch_pc_media"
+        private const val CH_PC_EVENTS = "nens_pc_events"
+        private const val CH_FOCUS = "nens_focus_timer"
         private const val NOTIF_SERVICE_ID = 1001
         private const val NOTIF_MEDIA_ID = 1002
+        private const val NOTIF_FOCUS_ID = 1003
 
         fun syncMediaStatusFromUi(st: RemotePcStatus) {
             activeInstance?.let { svc ->
@@ -120,6 +125,19 @@ class MyNotchReceiverService : Service() {
                         description = "Lockscreen & Bluetooth media controls synced with Nens PC"
                     }
                 )
+                nm.createNotificationChannel(
+                    NotificationChannel(CH_PC_EVENTS, "PC Tasks & Downloads", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Completed PC transforms, screen recordings, and Focus timers"
+                    }
+                )
+                nm.createNotificationChannel(
+                    NotificationChannel(CH_FOCUS, "Focus Timer Sync", NotificationManager.IMPORTANCE_LOW).apply {
+                        setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
+                        description = "Active Focus / Pomodoro countdown synced from Nens PC"
+                    }
+                )
             }
         }
 
@@ -130,7 +148,9 @@ class MyNotchReceiverService : Service() {
                 }
             }
             runCatching {
-                (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_MEDIA_ID)
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(NOTIF_MEDIA_ID)
+                nm.cancel(NOTIF_FOCUS_ID)
             }
             CryptoHelper.clearReplayCache()
         }
@@ -264,6 +284,19 @@ class MyNotchReceiverService : Service() {
             ACTION_MEDIA_PREV -> triggerMediaAction("prev")
             ACTION_MEDIA_PLAY_PAUSE -> triggerMediaAction("play_pause")
             ACTION_MEDIA_NEXT -> triggerMediaAction("next")
+            ACTION_FOCUS_PAUSE -> {
+                val cfg = Prefs.getPairedPc(this)
+                if (cfg != null) {
+                    workerPool.execute {
+                        runCatching {
+                            val updated = HybridClient.sendFocusAction(cfg, JSONObject().put("action", "toggle_timer"))
+                                ?: HybridClient.fetchFocusStatus(this, cfg)
+                            updateLatestFocusStatus(updated)
+                            sendBroadcast(Intent(ACTION_FOCUS_SYNCED).setPackage(packageName))
+                        }
+                    }
+                }
+            }
             ACTION_MEDIA_DISMISSED -> {
                 dismissedTrackKey = cachedAlbumKey.ifBlank { "__dismissed__" }
                 runCatching {
@@ -621,6 +654,16 @@ class MyNotchReceiverService : Service() {
                 val cfg = Prefs.getPairedPc(this) ?: return@scheduleAtFixedRate
                 val st = HybridClient.fetchPcRemoteStatus(this, cfg)
                 updateLockscreenMedia(st)
+                st.focus?.let { updateLatestFocusStatus(it) }
+                NensPcStatusWidget.updateCacheAndRefresh(
+                    ctx = this,
+                    pcName = st.pcName,
+                    isOnline = true,
+                    routeLabel = st.routeLabel,
+                    batteryPct = st.batteryPct,
+                    hasBattery = st.hasBattery,
+                    batteryCharging = st.batteryCharging,
+                )
                 sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
                 if (!Prefs.isPcBatteryAlertsEnabled(this) || !st.hasBattery) return@scheduleAtFixedRate
                 val openPi = PendingIntent.getActivity(
@@ -1148,10 +1191,16 @@ class MyNotchReceiverService : Service() {
                     writeJson(os, 200, """{"ok":true,"kind":"image"}""", respEncCtx)
                 } else {
                     val rawStr = body.toString(Charsets.UTF_8)
-                    val textVal = runCatching { JSONObject(rawStr).optString("text", rawStr) }.getOrDefault(rawStr)
+                    val jsonObj = runCatching { JSONObject(rawStr) }.getOrNull()
+                    val textVal = jsonObj?.optString("text", rawStr) ?: rawStr
+                    val shouldPin = jsonObj?.optBoolean("pin", false) == true
                     if (textVal.isBlank() || ClipboardSyncAccessibilityService.looksLikeBinaryGarbage(textVal)) {
                         writeJson(os, 400, """{"ok":false,"error":"binary data rejected as text"}""", respEncCtx)
                         return
+                    }
+                    if (shouldPin) {
+                        Prefs.addPinnedSnippet(this, textVal, cfg.pcName)
+                        sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
                     }
                     val txtHash = ClipboardSyncHelper.sha256Hex(textVal)
                     Prefs.recordPcClipReceived(this, txtHash, isImage = false)
@@ -1163,7 +1212,7 @@ class MyNotchReceiverService : Service() {
                     }
                     postContinuityNotif(
                         4102,
-                        "Clipboard Synced from ${cfg.pcName}",
+                        if (shouldPin) "Pinned Snippet from ${cfg.pcName}" else "Clipboard Synced from ${cfg.pcName}",
                         textVal.take(120),
                         null,
                         false,
@@ -1230,6 +1279,22 @@ class MyNotchReceiverService : Service() {
                     sendBroadcast(Intent(ACTION_FOCUS_SYNCED).setPackage(packageName))
                     sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
                 }
+                writeJson(os, 200, """{"ok":true}""", respEncCtx)
+                return
+            }
+
+            if (method == "POST" && pathOnly == "/pc-event") {
+                val body = readMaybeEncryptedBody(inp, contentLen, 16 * 1024, reqEnc, reqAad, encKey)
+                if (body == null) {
+                    writeJson(os, 400, """{"ok":false,"error":"invalid pc-event body"}""", respEncCtx)
+                    return
+                }
+                val o = runCatching { JSONObject(body.toString(Charsets.UTF_8)) }.getOrNull()
+                val kind = o?.optString("kind", "task").orEmpty()
+                val title = o?.optString("title", "Nens PC Update").orEmpty().ifBlank { "Nens PC Update" }
+                val msgBody = o?.optString("body", "").orEmpty()
+                val pcName = o?.optString("pc_name", cfg.pcName).orEmpty().ifBlank { cfg.pcName }
+                postPcEventNotif(kind, "$title · $pcName", msgBody)
                 writeJson(os, 200, """{"ok":true}""", respEncCtx)
                 return
             }
@@ -1347,6 +1412,77 @@ class MyNotchReceiverService : Service() {
             .setOngoing(true)
             .build()
         nm.notify(id, n)
+    }
+
+    private fun postPcEventNotif(kind: String, title: String, sub: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nid = when (kind) {
+            "transform" -> 4201
+            "recording" -> 4202
+            "focus" -> 4203
+            else -> 4200
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            nid,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(this, CH_PC_EVENTS)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(sub.ifBlank { "Completed on PC" })
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        nm.notify(nid, n)
+    }
+
+    private fun syncFocusNotification(focus: RemoteFocusStatus) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!focus.timerRunning) {
+            nm.cancel(NOTIF_FOCUS_ID)
+            return
+        }
+        val mm = focus.remainingSecs / 60
+        val ss = focus.remainingSecs % 60
+        val clock = String.format(java.util.Locale.US, "%02d:%02d", mm, ss)
+        val label = when {
+            focus.isBreak -> "Break"
+            focus.mode == "timer" -> "Quick Timer"
+            focus.mode == "stopwatch" -> "Stopwatch"
+            else -> "Pomodoro"
+        }
+        val stateWord = if (focus.paused) "Paused" else "Running"
+        val openPi = PendingIntent.getActivity(
+            this,
+            NOTIF_FOCUS_ID,
+            Intent(this, FocusMixerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val pausePi = PendingIntent.getService(
+            this,
+            NOTIF_FOCUS_ID + 1,
+            Intent(this, MyNotchReceiverService::class.java).setAction(ACTION_FOCUS_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(this, CH_FOCUS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("$label · $clock ($stateWord)")
+            .setContentText(if (focus.deepFocus) "Deep Focus DND Active" else "Synced with Nens PC")
+            .setContentIntent(openPi)
+            .addAction(
+                if (focus.paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
+                if (focus.paused) "Resume" else "Pause",
+                pausePi,
+            )
+            .setOnlyAlertOnce(true)
+            .setOngoing(!focus.paused)
+            .setAutoCancel(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        nm.notify(NOTIF_FOCUS_ID, n)
     }
 
     private fun postCompletedNotif(id: Int, saved: SavedMediaResult, route: String) {

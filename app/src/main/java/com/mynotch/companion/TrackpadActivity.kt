@@ -131,6 +131,7 @@ class TrackpadActivity : AppCompatActivity() {
     private var liveScreenOn by mutableStateOf(false)
     private var sharpQuality by mutableStateOf(false)
     private var preferMjpeg by mutableStateOf(false)
+    private var bitratePreset by mutableStateOf(StreamBitratePreset.BALANCED)
     private var directTouch by mutableStateOf(false)
     private var isFullscreen by mutableStateOf(false)
     private var kbBarExpanded by mutableStateOf(false)
@@ -176,6 +177,9 @@ class TrackpadActivity : AppCompatActivity() {
     private var lastTapUpY = 0f
     private var dragHoldActive = false
     private var maxPointers = 0
+    private var threeFingerStartX = 0f
+    private var threeFingerStartY = 0f
+    private var threeFingerTriggered = false
     private var moved = false
     private var accDx = 0f
     private var accDy = 0f
@@ -217,6 +221,7 @@ class TrackpadActivity : AppCompatActivity() {
         directTouch = Prefs.isDirectTouchMode(this)
         sharpQuality = Prefs.isStreamSharpMode(this)
         preferMjpeg = Prefs.isStreamPreferMjpeg(this)
+        bitratePreset = Prefs.getStreamBitratePreset(this)
         usingH264 = !preferMjpeg
         hudCodecLabel = if (preferMjpeg) "MJPEG" else "H.264"
         hudRouteTag = HybridClient.shortRouteTag(HybridClient.lastConnectedRoute)
@@ -234,6 +239,7 @@ class TrackpadActivity : AppCompatActivity() {
                     liveScreenOn = liveScreenOn,
                     sharpQuality = sharpQuality,
                     preferMjpeg = preferMjpeg,
+                    bitratePreset = bitratePreset,
                     hudText = if (liveScreenOn) {
                         "$hudRouteTag · $hudCodecLabel · $hudFps FPS · ${StreamBandwidthMeter.formatHudSuffix(hudRateBps, hudTotalBytes)}"
                     } else {
@@ -264,6 +270,15 @@ class TrackpadActivity : AppCompatActivity() {
                         Prefs.setStreamPreferMjpeg(this, preferMjpeg)
                         usingH264 = !preferMjpeg
                         hudCodecLabel = if (preferMjpeg) "MJPEG" else "H.264"
+                        if (liveScreenOn) {
+                            startScreenStream()
+                        }
+                    },
+                    onCycleBitratePreset = {
+                        val all = StreamBitratePreset.entries
+                        val next = all[(bitratePreset.ordinal + 1) % all.size]
+                        bitratePreset = next
+                        Prefs.setStreamBitratePreset(this, next)
                         if (liveScreenOn) {
                             startScreenStream()
                         }
@@ -403,6 +418,7 @@ class TrackpadActivity : AppCompatActivity() {
                     downY = ev.y
                     downTimeMs = now
                     maxPointers = 1
+                    threeFingerTriggered = false
                     moved = false
                     dragHoldActive = false
 
@@ -437,13 +453,38 @@ class TrackpadActivity : AppCompatActivity() {
                         lastMidX = (ev.getX(0) + ev.getX(1)) * 0.5f
                         lastMidY = (ev.getY(0) + ev.getY(1)) * 0.5f
                     }
+                    if (ev.pointerCount == 3) {
+                        threeFingerStartX = (ev.getX(0) + ev.getX(1) + ev.getX(2)) / 3f
+                        threeFingerStartY = (ev.getY(0) + ev.getY(1) + ev.getY(2)) / 3f
+                        threeFingerTriggered = false
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (dragHoldActive) {
                         halo.setHalo(true, ev.x, ev.y)
                     }
-                    if (ev.pointerCount >= 2) {
+                    if (ev.pointerCount == 3) {
+                        maxPointers = maxOf(maxPointers, 3)
+                        if (!threeFingerTriggered) {
+                            val cx = (ev.getX(0) + ev.getX(1) + ev.getX(2)) / 3f
+                            val cy = (ev.getY(0) + ev.getY(1) + ev.getY(2)) / 3f
+                            val dx = cx - threeFingerStartX
+                            val dy = cy - threeFingerStartY
+                            val threshold = 44f * d
+                            if (abs(dy) > threshold && abs(dy) > abs(dx) && dy < 0f) {
+                                threeFingerTriggered = true
+                                moved = true
+                                HapticHelper.tap(view)
+                                sockClient?.sendCombo("win+tab")
+                            } else if (abs(dx) > threshold && abs(dx) > abs(dy)) {
+                                threeFingerTriggered = true
+                                moved = true
+                                HapticHelper.tap(view)
+                                sockClient?.sendCombo(if (dx < 0f) "ctrl+win+right" else "ctrl+win+left")
+                            }
+                        }
+                    } else if (ev.pointerCount >= 2) {
                         maxPointers = maxOf(maxPointers, ev.pointerCount)
                         val midX = (ev.getX(0) + ev.getX(1)) * 0.5f
                         val midY = (ev.getY(0) + ev.getY(1)) * 0.5f
@@ -487,7 +528,11 @@ class TrackpadActivity : AppCompatActivity() {
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
                     val elapsed = now - downTimeMs
-                    if (!moved && maxPointers >= 2 && ev.pointerCount == 2 && elapsed < 360L) {
+                    if (!moved && maxPointers == 3 && ev.pointerCount == 3 && !threeFingerTriggered && elapsed < 360L) {
+                        HapticHelper.tap(view)
+                        sendClick("middle")
+                        moved = true
+                    } else if (!moved && maxPointers == 2 && ev.pointerCount == 2 && elapsed < 360L) {
                         HapticHelper.tap(view)
                         sendClick("right")
                         moved = true
@@ -508,7 +553,9 @@ class TrackpadActivity : AppCompatActivity() {
                         sockClient?.sendMouseUp("left")
                     } else if (!moved && elapsed < 280L) {
                         HapticHelper.tap(view)
-                        if (maxPointers >= 2) {
+                        if (maxPointers == 3) {
+                            sendClick("middle")
+                        } else if (maxPointers >= 2) {
                             sendClick("right")
                         } else {
                             if (liveScreenOn && zoomScale > 1.05f && (now - lastTapUpMs) < 280L) {
@@ -681,6 +728,7 @@ class TrackpadActivity : AppCompatActivity() {
         val mon = selectedMonitorIdx
         val sharp = sharpQuality
         val mjpegOnly = preferMjpeg
+        val preset = bitratePreset
         usingH264 = !mjpegOnly
         hudCodecLabel = if (mjpegOnly) "MJPEG" else "H.264"
         hudRateBps = 0.0
@@ -748,6 +796,7 @@ class TrackpadActivity : AppCompatActivity() {
                         }
                     }
                 },
+                bitratePreset = preset,
             )
         }, "NensScreenStream").apply {
             isDaemon = true
@@ -856,6 +905,7 @@ private fun TrackpadFullScreen(
     liveScreenOn: Boolean,
     sharpQuality: Boolean,
     preferMjpeg: Boolean,
+    bitratePreset: StreamBitratePreset,
     hudText: String,
     directTouch: Boolean,
     isFullscreen: Boolean,
@@ -868,6 +918,7 @@ private fun TrackpadFullScreen(
     onToggleLiveScreen: () -> Unit,
     onToggleQuality: () -> Unit,
     onToggleCodec: () -> Unit,
+    onCycleBitratePreset: () -> Unit,
     onCycleMonitor: () -> Unit,
     onToggleDirectTouch: () -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -967,6 +1018,13 @@ private fun TrackpadFullScreen(
                                     accent = NensColors.AccentCyan,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = { HapticHelper.tap(view); onToggleCodec() },
+                                )
+                                NensPillChip(
+                                    label = bitratePreset.label,
+                                    selected = bitratePreset != StreamBitratePreset.BALANCED,
+                                    accent = NensColors.AccentAmber,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { HapticHelper.tap(view); onCycleBitratePreset() },
                                 )
                                 NensPillChip(
                                     label = "Mon ${selectedMonitorIdx + 1}/${monitors.size.coerceAtLeast(1)}",
@@ -1081,6 +1139,12 @@ private fun TrackpadFullScreen(
                                 selected = !preferMjpeg,
                                 accent = NensColors.AccentCyan,
                                 onClick = { HapticHelper.tap(view); onToggleCodec() },
+                            )
+                            NensPillChip(
+                                label = bitratePreset.label,
+                                selected = bitratePreset != StreamBitratePreset.BALANCED,
+                                accent = NensColors.AccentAmber,
+                                onClick = { HapticHelper.tap(view); onCycleBitratePreset() },
                             )
                             NensPillChip(
                                 label = monLabel,

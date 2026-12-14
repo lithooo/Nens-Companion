@@ -33,19 +33,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -73,6 +84,7 @@ private data class ClipboardUiState(
     val isRefreshing: Boolean = false,
     val query: String = "",
     val items: List<RemoteClipboardItem> = emptyList(),
+    val pinnedSnippets: List<PinnedSnippet> = emptyList(),
 )
 
 class ClipboardHistoryActivity : AppCompatActivity() {
@@ -95,7 +107,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             finish()
             return
         }
-        stateFlow.update { it.copy(pcName = cfg.pcName) }
+        stateFlow.update { it.copy(pcName = cfg.pcName, pinnedSnippets = Prefs.getPinnedSnippets(this)) }
 
         setContent {
             val st by stateFlow.collectAsState()
@@ -106,6 +118,10 @@ class ClipboardHistoryActivity : AppCompatActivity() {
                     onRefresh = ::loadHistory,
                     onQueryChange = { q -> stateFlow.update { it.copy(query = q) } },
                     onCopyItem = ::copyItemToPhoneClipboard,
+                    onCopyText = ::copyTextToPhoneClipboard,
+                    onAddSnippet = ::addAndPinSnippet,
+                    onPushSnippetToPc = ::pushPinnedSnippetToPc,
+                    onRemoveSnippet = ::removePinnedSnippet,
                 )
             }
         }
@@ -130,11 +146,13 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             runCatching {
                 HybridClient.fetchPcClipboardHistory(this, cfg)
             }.onSuccess { items ->
+                val merged = Prefs.mergeRemotePinnedSnippets(this, items)
                 mainHandler.post {
                     stateFlow.update {
                         it.copy(
                             isRefreshing = false,
                             items = items,
+                            pinnedSnippets = merged,
                             statusLine = "${cfg.pcName} · ${items.size} recent item(s)",
                         )
                     }
@@ -158,6 +176,10 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             Toast.makeText(this, "Image-only item", Toast.LENGTH_SHORT).show()
             return
         }
+        copyTextToPhoneClipboard(txt)
+    }
+
+    private fun copyTextToPhoneClipboard(txt: String) {
         val hash = ClipboardSyncHelper.sha256Hex(txt)
         Prefs.recordPcClipReceived(this, hash, isImage = false)
         Prefs.setLastSyncedClipHash(this, hash)
@@ -165,6 +187,33 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Nens PC Clipboard", txt))
         Toast.makeText(this, "Copied to phone clipboard ✓", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun addAndPinSnippet(txt: String) {
+        val updated = Prefs.addPinnedSnippet(this, txt, "Phone")
+        stateFlow.update { it.copy(pinnedSnippets = updated) }
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.sendClipboardTextToPc(this, cfg, txt, pin = true) }
+        }
+    }
+
+    private fun pushPinnedSnippetToPc(snippet: PinnedSnippet) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.sendClipboardTextToPc(this, cfg, snippet.text, pin = true) }
+                .onSuccess { route ->
+                    mainHandler.post { Toast.makeText(this, "Pinned on ${cfg.pcName} ($route) ✓", Toast.LENGTH_SHORT).show() }
+                }
+                .onFailure { err ->
+                    mainHandler.post { Toast.makeText(this, "Push failed: ${err.message}", Toast.LENGTH_SHORT).show() }
+                }
+        }
+    }
+
+    private fun removePinnedSnippet(snippet: PinnedSnippet) {
+        val updated = Prefs.removePinnedSnippet(this, snippet.id)
+        stateFlow.update { it.copy(pinnedSnippets = updated) }
     }
 }
 
@@ -176,7 +225,12 @@ private fun ClipboardHistoryComposeScreen(
     onRefresh: () -> Unit,
     onQueryChange: (String) -> Unit,
     onCopyItem: (RemoteClipboardItem) -> Unit,
+    onCopyText: (String) -> Unit,
+    onAddSnippet: (String) -> Unit,
+    onPushSnippetToPc: (PinnedSnippet) -> Unit,
+    onRemoveSnippet: (PinnedSnippet) -> Unit,
 ) {
+    var showAddDialog by remember { mutableStateOf(false) }
     val filtered = remember(state.items, state.query) {
         val q = state.query.trim().lowercase()
         if (q.isEmpty()) {
@@ -237,18 +291,34 @@ private fun ClipboardHistoryComposeScreen(
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = NensColors.CardSurfaceHi,
-                border = BorderStroke(0.75.dp, NensColors.HairlineRim),
-            ) {
-                IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh",
-                        tint = NensColors.AccentCyan,
-                        modifier = Modifier.size(19.dp),
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NensColors.CardSurfaceHi,
+                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                ) {
+                    IconButton(onClick = { showAddDialog = true }, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Pin Snippet",
+                            tint = NensColors.AccentAmber,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = NensColors.CardSurfaceHi,
+                    border = BorderStroke(0.75.dp, NensColors.HairlineRim),
+                ) {
+                    IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            tint = NensColors.AccentCyan,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             }
         }
@@ -311,6 +381,49 @@ private fun ClipboardHistoryComposeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 20.dp),
                 ) {
+                    if (state.pinnedSnippets.isNotEmpty() && state.query.isBlank()) {
+                        item(key = "snippets_hdr") {
+                            Text(
+                                text = "Pinned Snippets Vault",
+                                color = NensColors.AccentAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        items(state.pinnedSnippets, key = { "sn_${it.id}" }) { snip ->
+                            NensCard(
+                                cornerRadius = 18.dp,
+                                borderColor = NensColors.AccentAmber.copy(alpha = 0.25f),
+                                contentPadding = PaddingValues(12.dp),
+                                onClick = { onCopyText(snip.text) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Star, contentDescription = null, tint = NensColors.AccentAmber, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = snip.text,
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = { onCopyText(snip.text) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = NensColors.AccentCyan, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { onPushSnippetToPc(snip) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Rounded.Send, contentDescription = "Push to PC", tint = NensColors.AccentEmerald, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { onRemoveSnippet(snip) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = NensColors.TextMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(filtered, key = { it.id }) { item ->
                         val timeStr = remember(item.timestampSecs) {
                             if (item.timestampSecs > 0L) {
@@ -365,6 +478,48 @@ private fun ClipboardHistoryComposeScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        var snippetDraft by remember { mutableStateOf("") }
+        Dialog(onDismissRequest = { showAddDialog = false }) {
+            NensCard(cornerRadius = 24.dp, containerColor = NensColors.CardElevated, contentPadding = PaddingValues(18.dp)) {
+                Text("Pin Snippet to Vault", color = NensColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = snippetDraft,
+                    onValueChange = { snippetDraft = it },
+                    placeholder = { Text("Enter text, command, or link...", color = NensColors.TextMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = NensColors.AccentAmber,
+                        unfocusedBorderColor = NensColors.HairlineStrong,
+                        focusedTextColor = NensColors.TextPrimary,
+                        unfocusedTextColor = NensColors.TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showAddDialog = false },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = NensColors.CardSurfaceHi, contentColor = NensColors.TextPrimary),
+                    ) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            val t = snippetDraft.trim()
+                            if (t.isNotEmpty()) {
+                                onAddSnippet(t)
+                                showAddDialog = false
+                            }
+                        },
+                        enabled = snippetDraft.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = NensColors.AccentAmber, contentColor = NensColors.OledBlack),
+                    ) { Text("Pin & Sync", fontWeight = FontWeight.Bold) }
                 }
             }
         }

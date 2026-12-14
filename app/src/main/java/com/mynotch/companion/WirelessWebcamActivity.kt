@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -42,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -84,6 +87,10 @@ class WirelessWebcamActivity : AppCompatActivity() {
     private val netExec = Executors.newSingleThreadExecutor()
     private var lensFacing = CameraSelector.LENS_FACING_BACK
     private var highRes by mutableStateOf(false) // false = 480p low-latency, true = 720p crisp
+    private var target60Fps by mutableStateOf(false)
+    private var hasFlash by mutableStateOf(false)
+    private var torchEnabled by mutableStateOf(false)
+    private var boundCamera: Camera? = null
     private var isPausedUi by mutableStateOf(false)
     private var statusText by mutableStateOf("Starting stream in PC Mirror tab...")
     private val paused = AtomicBoolean(false)
@@ -120,6 +127,9 @@ class WirelessWebcamActivity : AppCompatActivity() {
                     pcName = cfg.pcName,
                     statusText = statusText,
                     highRes = highRes,
+                    target60Fps = target60Fps,
+                    hasFlash = hasFlash,
+                    torchEnabled = torchEnabled,
                     isPaused = isPausedUi,
                     onBindPreview = { pv ->
                         previewView = pv
@@ -133,11 +143,23 @@ class WirelessWebcamActivity : AppCompatActivity() {
                         } else {
                             CameraSelector.LENS_FACING_BACK
                         }
+                        torchEnabled = false
                         startCamera()
                     },
                     onToggleResolution = {
                         highRes = !highRes
                         startCamera()
+                    },
+                    onToggleFps = {
+                        target60Fps = !target60Fps
+                    },
+                    onToggleTorch = {
+                        val cam = boundCamera
+                        if (cam != null && cam.cameraInfo.hasFlashUnit()) {
+                            val next = !torchEnabled
+                            torchEnabled = next
+                            cam.cameraControl.enableTorch(next)
+                        }
                     },
                     onTogglePause = {
                         val next = !paused.get()
@@ -180,7 +202,10 @@ class WirelessWebcamActivity : AppCompatActivity() {
             val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
             runCatching {
                 provider.unbindAll()
-                provider.bindToLifecycle(this, selector, preview, analysis)
+                val cam = provider.bindToLifecycle(this, selector, preview, analysis)
+                boundCamera = cam
+                hasFlash = cam.cameraInfo.hasFlashUnit()
+                if (!hasFlash) torchEnabled = false else if (torchEnabled) cam.cameraControl.enableTorch(true)
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -189,7 +214,7 @@ class WirelessWebcamActivity : AppCompatActivity() {
         try {
             if (paused.get() || !inFlight.compareAndSet(false, true)) return
             val now = SystemClock.elapsedRealtime()
-            val minIntervalMs = if (highRes) 75L else 55L
+            val minIntervalMs = if (target60Fps) 16L else 33L
             if (now - lastFramePushMs < minIntervalMs) {
                 inFlight.set(false)
                 return
@@ -259,10 +284,15 @@ private fun WirelessWebcamScreen(
     pcName: String,
     statusText: String,
     highRes: Boolean,
+    target60Fps: Boolean,
+    hasFlash: Boolean,
+    torchEnabled: Boolean,
     isPaused: Boolean,
     onBindPreview: (PreviewView) -> Unit,
     onFlipCamera: () -> Unit,
     onToggleResolution: () -> Unit,
+    onToggleFps: () -> Unit,
+    onToggleTorch: () -> Unit,
     onTogglePause: () -> Unit,
     onStopAndFinish: () -> Unit,
 ) {
@@ -351,73 +381,115 @@ private fun WirelessWebcamScreen(
                 cornerRadius = 24.dp,
                 contentPadding = PaddingValues(12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            HapticHelper.tap(view)
-                            onFlipCamera()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = NensColors.CardSurfaceHi,
-                            contentColor = NensColors.TextPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Rounded.Cameraswitch, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Flip")
+                        NensPillChip(
+                            label = if (target60Fps) "60 FPS" else "30 FPS",
+                            selected = target60Fps,
+                            accent = NensColors.AccentCyan,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                HapticHelper.tap(view)
+                                onToggleFps()
+                            },
+                        )
+                        NensPillChip(
+                            label = if (highRes) "720p HD" else "480p Fast",
+                            selected = highRes,
+                            accent = NensColors.AccentCyan,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                HapticHelper.tap(view)
+                                onToggleResolution()
+                            },
+                        )
+                        if (hasFlash) {
+                            NensPillChip(
+                                label = if (torchEnabled) "Torch ON" else "Torch",
+                                selected = torchEnabled,
+                                accent = NensColors.AccentAmber,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onToggleTorch()
+                                },
+                            )
+                        }
                     }
-
-                    OutlinedButton(
-                        onClick = {
-                            HapticHelper.tap(view)
-                            onToggleResolution()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = NensColors.CardSurfaceHi,
-                            contentColor = NensColors.AccentCyan,
-                        ),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(48.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = if (highRes) "720p HD" else "480p Fast",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                        OutlinedButton(
+                            onClick = {
+                                HapticHelper.tap(view)
+                                onFlipCamera()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = NensColors.CardSurfaceHi,
+                                contentColor = NensColors.TextPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                        ) {
+                            Icon(Icons.Rounded.Cameraswitch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Flip")
+                        }
 
-                    Button(
-                        onClick = {
-                            HapticHelper.tap(view)
-                            onTogglePause()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isPaused) NensColors.AccentEmerald else NensColors.AccentCyan,
-                            contentColor = Color.Black,
-                        ),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (isPaused) "Resume" else "Pause",
-                            fontWeight = FontWeight.Bold,
-                        )
+                        if (hasFlash) {
+                            OutlinedButton(
+                                onClick = {
+                                    HapticHelper.tap(view)
+                                    onToggleTorch()
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (torchEnabled) NensColors.AccentAmber.copy(alpha = 0.16f) else NensColors.CardSurfaceHi,
+                                    contentColor = if (torchEnabled) NensColors.AccentAmber else NensColors.TextPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(0.8f)
+                                    .height(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                                    contentDescription = "Torch",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                HapticHelper.tap(view)
+                                onTogglePause()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isPaused) NensColors.AccentEmerald else NensColors.AccentCyan,
+                                contentColor = Color.Black,
+                            ),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .height(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isPaused) "Resume" else "Pause",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }

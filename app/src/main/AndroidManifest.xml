@@ -34,6 +34,7 @@
 
     <application
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
@@ -133,6 +134,29 @@
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ShareTransformActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="Transform on PC"
+            android:noHistory="true"
+            android:theme="@style/Theme.MyNotch.Overlay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
 
@@ -241,6 +265,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/nens_now_playing_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".NensPcStatusWidgetReceiver"
+            android:exported="true"
+            android:label="Nens PC Status">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nens_pc_status_widget_info" />
         </receiver>
 
         <provider
