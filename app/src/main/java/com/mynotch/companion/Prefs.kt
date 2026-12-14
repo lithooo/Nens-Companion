@@ -56,6 +56,8 @@ object Prefs {
     private const val KEY_LAST_ROUTE_DIAG = "last_route_diagnostic"
     private const val KEY_NOTES_CACHE_PREFIX = "notes_cache_v1_"
     private const val KEY_NOTES_DIRTY_PREFIX = "notes_dirty_v1_"
+    private const val KEY_PREFERRED_ROUTE = "preferred_connection_route"
+    private const val KEY_MEDIA_NOTIF_ENABLED = "pc_media_notification_enabled"
 
     private fun serializePc(cfg: PairedPcConfig): JSONObject {
         val normMac = WakeOnLanHelper.normalizeMac(cfg.pcMac) ?: cfg.pcMac.trim()
@@ -520,6 +522,30 @@ object Prefs {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_APP_LANGUAGE, norm)
+            .apply()
+    }
+
+    fun getPreferredRoute(ctx: Context): ConnectionRoutePref =
+        ConnectionRoutePref.fromKey(
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_PREFERRED_ROUTE, ConnectionRoutePref.AUTO.key)
+        )
+
+    fun setPreferredRoute(ctx: Context, pref: ConnectionRoutePref) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PREFERRED_ROUTE, pref.key)
+            .apply()
+    }
+
+    fun isMediaNotificationEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MEDIA_NOTIF_ENABLED, true)
+
+    fun setMediaNotificationEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MEDIA_NOTIF_ENABLED, enabled)
             .apply()
     }
 

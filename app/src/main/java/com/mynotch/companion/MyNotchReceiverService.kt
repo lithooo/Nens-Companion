@@ -61,6 +61,7 @@ class MyNotchReceiverService : Service() {
         const val ACTION_MEDIA_PREV = "com.mynotch.companion.MEDIA_PREV"
         const val ACTION_MEDIA_PLAY_PAUSE = "com.mynotch.companion.MEDIA_PLAY_PAUSE"
         const val ACTION_MEDIA_NEXT = "com.mynotch.companion.MEDIA_NEXT"
+        const val ACTION_MEDIA_DISMISSED = "com.mynotch.companion.MEDIA_DISMISSED"
         @Volatile
         var pcFocusDndActive: Boolean = false
         @Volatile
@@ -175,6 +176,8 @@ class MyNotchReceiverService : Service() {
     private var mediaSession: MediaSession? = null
     private var cachedAlbumKey: String = ""
     private var cachedAlbumArt: Bitmap? = null
+    @Volatile
+    private var dismissedTrackKey: String? = null
 
     fun markLocalPcClipInjected() {
         lastPcClipInjectMs = System.currentTimeMillis()
@@ -261,6 +264,20 @@ class MyNotchReceiverService : Service() {
             ACTION_MEDIA_PREV -> triggerMediaAction("prev")
             ACTION_MEDIA_PLAY_PAUSE -> triggerMediaAction("play_pause")
             ACTION_MEDIA_NEXT -> triggerMediaAction("next")
+            ACTION_MEDIA_DISMISSED -> {
+                dismissedTrackKey = cachedAlbumKey.ifBlank { "__dismissed__" }
+                runCatching {
+                    mediaSession?.setPlaybackState(
+                        PlaybackState.Builder()
+                            .setState(PlaybackState.STATE_NONE, 0L, 0f)
+                            .build()
+                    )
+                    mediaSession?.isActive = false
+                }
+                runCatching {
+                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_MEDIA_ID)
+                }
+            }
         }
         return START_STICKY
     }
@@ -396,6 +413,7 @@ class MyNotchReceiverService : Service() {
     }
 
     private fun triggerMediaAction(action: String) {
+        dismissedTrackKey = null
         val cfg = Prefs.getPairedPc(this) ?: return
         workerPool.execute {
             runCatching {
@@ -455,6 +473,32 @@ class MyNotchReceiverService : Service() {
             updateArtFile = true,
         )
 
+        if (!Prefs.isMediaNotificationEnabled(this)) {
+            ms.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_NONE, 0L, 0f)
+                    .build()
+            )
+            ms.isActive = false
+            nm.cancel(NOTIF_MEDIA_ID)
+            return
+        }
+
+        val dismissed = dismissedTrackKey
+        if (dismissed != null) {
+            if (dismissed == artKey || dismissed == "__dismissed__") {
+                if (dismissed == "__dismissed__") {
+                    dismissedTrackKey = artKey
+                }
+                ms.isActive = false
+                nm.cancel(NOTIF_MEDIA_ID)
+                return
+            } else {
+                // Track changed — allow notification for the new track.
+                dismissedTrackKey = null
+            }
+        }
+
         val meta = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
@@ -504,6 +548,12 @@ class MyNotchReceiverService : Service() {
             Intent(this, MyNotchReceiverService::class.java).setAction(ACTION_MEDIA_NEXT),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val dismissPi = PendingIntent.getService(
+            this,
+            514,
+            Intent(this, MyNotchReceiverService::class.java).setAction(ACTION_MEDIA_DISMISSED),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
         val prevAct = Notification.Action.Builder(
             Icon.createWithResource(this, android.R.drawable.ic_media_previous),
@@ -524,22 +574,25 @@ class MyNotchReceiverService : Service() {
             nextPi,
         ).build()
 
+        val mediaStyle = Notification.MediaStyle()
+            .setShowActionsInCompactView(0, 1, 2)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            mediaStyle.setMediaSession(ms.sessionToken)
+        }
+
         val nb = Notification.Builder(this, CH_MEDIA)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
             .setContentText("$artist · ${st.pcName}")
             .setContentIntent(openPi)
+            .setDeleteIntent(dismissPi)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
-            .setOngoing(playing)
+            .setOngoing(false)
             .addAction(prevAct)
             .addAction(ppAct)
             .addAction(nextAct)
-            .setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(ms.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
-            )
+            .setStyle(mediaStyle)
         cachedAlbumArt?.let { nb.setLargeIcon(it) }
         nm.notify(NOTIF_MEDIA_ID, nb.build())
     }

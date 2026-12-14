@@ -1,5 +1,5 @@
-# Nens Companion ART Baseline Profile (v5.0.0)
-# Covers cold startup, Compose Obsidian OLED UI (120Hz), motion/odometer, networking/AES-GCM, secondary screens, and background sync.
+# Nens Companion ART Baseline Profile (v5.1.0)
+# Covers cold startup, Compose Obsidian OLED UI (120Hz), motion/odometer, routing, bandwidth metering, networking/AES-GCM, secondary screens, and background sync.
 
 # --- Core Startup & Service ---
 Lcom/mynotch/companion/MainActivity;
@@ -30,6 +30,7 @@ Lcom/mynotch/companion/ui/theme/MotionSpecsKt;
 HSPLcom/mynotch/companion/ui/theme/**->**(**)**
 
 Lcom/mynotch/companion/ui/components/NensComponentsKt;
+Lcom/mynotch/companion/ui/components/NensSheetsKt;
 Lcom/mynotch/companion/ui/components/OdometerTextKt;
 Lcom/mynotch/companion/ui/components/**;
 HSPLcom/mynotch/companion/ui/components/**->**(**)**
@@ -52,6 +53,16 @@ Lcom/mynotch/companion/HybridClient;
 Lcom/mynotch/companion/HybridClient$**;
 HSPLcom/mynotch/companion/HybridClient;->**(**)**
 HSPLcom/mynotch/companion/HybridClient$**->**(**)**
+
+Lcom/mynotch/companion/RouteSelectionKt;
+Lcom/mynotch/companion/ConnectionRoutePref;
+Lcom/mynotch/companion/RouteRecommendationEngine;
+HSPLcom/mynotch/companion/RouteRecommendationEngine;->**(**)**
+
+Lcom/mynotch/companion/StreamBandwidthMeter;
+Lcom/mynotch/companion/StreamBandwidthMeter$Companion;
+HSPLcom/mynotch/companion/StreamBandwidthMeter;->**(**)**
+HSPLcom/mynotch/companion/StreamBandwidthMeter$Companion;->**(**)**
 
 Lcom/mynotch/companion/CryptoHelper;
 Lcom/mynotch/companion/ParsedEncHeaders;

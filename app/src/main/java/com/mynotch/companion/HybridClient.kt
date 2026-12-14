@@ -343,6 +343,9 @@ object HybridClient {
     var lastConnectedRoute: String = ""
 
     @Volatile
+    var preferredRoute: ConnectionRoutePref = ConnectionRoutePref.AUTO
+
+    @Volatile
     private var cachedAppCtx: Context? = null
 
     private val lastGoodRoute = AtomicReference<Pair<String, Long>?>(null)
@@ -460,143 +463,254 @@ object HybridClient {
         val persistedRoute = effectiveCtx?.let { Prefs.getLastGoodRoute(it) }
         val recentRoute = memRoute ?: persistedRoute
         val streamActive = activeStreamSocket.get() != null
+        val routePref = effectiveCtx?.let { Prefs.getPreferredRoute(it) } ?: preferredRoute
 
         val diagNotes = mutableListOf<String>()
         var lastErr: Throwable? = null
         var triedLanDiscovery = false
         val lanIp = effCfg.pcLanIp.trim()
+        val tunnelHost = extractTunnelHost(effCfg.pcTunnelUrl)
+        val tsIp = effCfg.pcTailscaleIp.trim()
 
-        // 1) Local Wi-Fi IP first (900ms timeout, retry once on transient spike when LAN was recent or stream active)
-        if (lanIp.isNotEmpty() && !cellularOnly) {
-            val maxLanAttempts = if (recentRoute == "Local Wi-Fi" || streamActive || preferLanRetry) 2 else 1
-            for (lanAttempt in 0 until maxLanAttempts) {
-                val t0 = SystemClock.elapsedRealtime()
-                val sock = Socket()
-                try {
-                    sock.connect(InetSocketAddress(lanIp, effCfg.pcPort), LAN_CONNECT_TIMEOUT_MS)
-                    sock.tcpNoDelay = true
-                    sock.soTimeout = 45_000
-                    val ep = HybridEndpoint(lanIp, effCfg.pcPort, "Local Wi-Fi", false)
-                    recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
-                    return sock to ep
-                } catch (t: Throwable) {
-                    lastErr = t
-                    diagNotes.add("LAN($lanIp:${effCfg.pcPort}#${lanAttempt + 1}): ${shortErr(t)}")
-                    runCatching { sock.close() }
-                    if (t !is SocketTimeoutException) {
-                        break
-                    }
-                }
-            }
-        } else {
-            diagNotes.add(if (cellularOnly) "LAN: skipped(cellular)" else "LAN: none")
-        }
-
-        // 2) Auto-discover updated PC LAN IP on Wi-Fi if saved LAN failed/missing
-        if (!cellularOnly && localIps.lanIp.isNotBlank()) {
-            triedLanDiscovery = true
-            val found = discoverPcOnLan(effCfg.pcPort, 450)
-            if (found != null) {
-                if (effectiveCtx != null) {
-                    effCfg = Prefs.updatePcNetworkMetadata(
-                        effectiveCtx,
-                        pcName = found.pcName,
-                        lanIp = found.lanIp,
-                        tailscaleIp = found.tailscaleIp,
-                        tunnelUrl = found.tunnelUrl,
-                        pcMac = found.pcMac,
-                    ) ?: effCfg
-                } else {
-                    effCfg = effCfg.copy(
-                        pcLanIp = found.lanIp.ifBlank { effCfg.pcLanIp },
-                        pcTailscaleIp = found.tailscaleIp.ifBlank { effCfg.pcTailscaleIp },
-                        pcTunnelUrl = found.tunnelUrl.ifBlank { effCfg.pcTunnelUrl },
-                    )
-                }
-                if (found.lanIp.isNotBlank() && found.lanIp != lanIp) {
+        fun tryLanAndDiscover(): Pair<Socket, HybridEndpoint>? {
+            if (lanIp.isNotEmpty() && !cellularOnly) {
+                val maxLanAttempts = if (recentRoute == "Local Wi-Fi" || streamActive || preferLanRetry) 2 else 1
+                for (lanAttempt in 0 until maxLanAttempts) {
                     val t0 = SystemClock.elapsedRealtime()
                     val sock = Socket()
                     try {
-                        sock.connect(InetSocketAddress(found.lanIp, found.port), LAN_DISCOVER_CONNECT_TIMEOUT_MS)
+                        sock.connect(InetSocketAddress(lanIp, effCfg.pcPort), LAN_CONNECT_TIMEOUT_MS)
                         sock.tcpNoDelay = true
                         sock.soTimeout = 45_000
-                        val ep = HybridEndpoint(found.lanIp, found.port, "Local Wi-Fi", false)
-                        recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0, diagNotes)
+                        val ep = HybridEndpoint(lanIp, effCfg.pcPort, "Local Wi-Fi", false)
+                        recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
                         return sock to ep
                     } catch (t: Throwable) {
                         lastErr = t
-                        diagNotes.add("LAN-discover(${found.lanIp}:${found.port}): ${shortErr(t)}")
+                        diagNotes.add("LAN($lanIp:${effCfg.pcPort}#${lanAttempt + 1}): ${shortErr(t)}")
                         runCatching { sock.close() }
+                        if (t !is SocketTimeoutException) {
+                            break
+                        }
                     }
                 }
             } else {
-                diagNotes.add("UDP-discover: no reply")
+                diagNotes.add(if (cellularOnly) "LAN: skipped(cellular)" else "LAN: none")
             }
-        }
 
-        // 3) Smart remote priority: Tailscale (100.x.x.x:port, fast 1.5s probe) -> Cloudflare 443.
-        // Whenever Tailscale VPN is active, direct Tailscale ALWAYS takes priority over Cloudflare 443.
-        val tunnelHost = extractTunnelHost(effCfg.pcTunnelUrl)
-        val tsIp = effCfg.pcTailscaleIp.trim()
-        val remoteCandidates = mutableListOf<Triple<HybridEndpoint, Int, Boolean>>()
-        val preferCloudflareFirst = !tailscaleVpnActive && recentRoute == "Cloudflare 443" && tunnelHost != null
-
-        if (preferCloudflareFirst) {
-            remoteCandidates.add(Triple(HybridEndpoint(tunnelHost!!, 443, "Cloudflare 443", true), CLOUDFLARE_PROBE_TIMEOUT_MS, true))
-            if (tsIp.isNotEmpty()) {
-                remoteCandidates.add(Triple(HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false), TAILSCALE_PROBE_TIMEOUT_MS, false))
-            }
-        } else {
-            if (tsIp.isNotEmpty()) {
-                remoteCandidates.add(Triple(HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false), TAILSCALE_PROBE_TIMEOUT_MS, false))
-            } else if (tailscaleVpnActive) {
-                diagNotes.add("Tailscale: VPN active (${localIps.tailscaleIp}) but PC tailscale_ip missing")
-            }
-            if (tunnelHost != null) {
-                remoteCandidates.add(Triple(HybridEndpoint(tunnelHost, 443, "Cloudflare 443", true), CLOUDFLARE_PROBE_TIMEOUT_MS, true))
-            }
-        }
-
-        for ((ep, timeoutMs, isTls) in remoteCandidates) {
-            val t0 = SystemClock.elapsedRealtime()
-            var s: Socket? = null
-            try {
-                s = if (isTls) {
-                    openTlsSocket(ep.host, ep.port, timeoutMs)
+            if (!cellularOnly && localIps.lanIp.isNotBlank()) {
+                triedLanDiscovery = true
+                val found = discoverPcOnLan(effCfg.pcPort, 450)
+                if (found != null) {
+                    if (effectiveCtx != null) {
+                        effCfg = Prefs.updatePcNetworkMetadata(
+                            effectiveCtx,
+                            pcName = found.pcName,
+                            lanIp = found.lanIp,
+                            tailscaleIp = found.tailscaleIp,
+                            tunnelUrl = found.tunnelUrl,
+                            pcMac = found.pcMac,
+                        ) ?: effCfg
+                    } else {
+                        effCfg = effCfg.copy(
+                            pcLanIp = found.lanIp.ifBlank { effCfg.pcLanIp },
+                            pcTailscaleIp = found.tailscaleIp.ifBlank { effCfg.pcTailscaleIp },
+                            pcTunnelUrl = found.tunnelUrl.ifBlank { effCfg.pcTunnelUrl },
+                        )
+                    }
+                    if (found.lanIp.isNotBlank() && found.lanIp != lanIp) {
+                        val t0 = SystemClock.elapsedRealtime()
+                        val sock = Socket()
+                        try {
+                            sock.connect(InetSocketAddress(found.lanIp, found.port), LAN_DISCOVER_CONNECT_TIMEOUT_MS)
+                            sock.tcpNoDelay = true
+                            sock.soTimeout = 45_000
+                            val ep = HybridEndpoint(found.lanIp, found.port, "Local Wi-Fi", false)
+                            recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0, diagNotes)
+                            return sock to ep
+                        } catch (t: Throwable) {
+                            lastErr = t
+                            diagNotes.add("LAN-discover(${found.lanIp}:${found.port}): ${shortErr(t)}")
+                            runCatching { sock.close() }
+                        }
+                    }
                 } else {
-                    Socket().apply {
-                        connect(InetSocketAddress(ep.host, ep.port), timeoutMs)
+                    diagNotes.add("UDP-discover: no reply")
+                }
+            }
+            return null
+        }
+
+        when (routePref) {
+            ConnectionRoutePref.LOCAL_WIFI -> {
+                tryLanAndDiscover()?.let { return it }
+                val summary = diagNotes.joinToString("; ").ifBlank { lastErr?.message ?: "LAN unreachable" }
+                lastRouteDiagnostic = summary
+                if (effectiveCtx != null) Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
+                throw IllegalStateException("Couldn't connect via Local Wi-Fi [$summary]")
+            }
+            ConnectionRoutePref.TAILSCALE -> {
+                if (tsIp.isEmpty()) {
+                    throw IllegalStateException("Couldn't connect via Tailscale [No Tailscale IP configured]")
+                }
+                val t0 = SystemClock.elapsedRealtime()
+                var s: Socket? = null
+                try {
+                    s = Socket().apply {
+                        connect(InetSocketAddress(tsIp, effCfg.pcPort), TAILSCALE_PROBE_TIMEOUT_MS)
                         tcpNoDelay = true
                         soTimeout = 45_000
                     }
+                    val ep = HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false)
+                    recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
+                    return s to ep
+                } catch (t: Throwable) {
+                    runCatching { s?.close() }
+                    val msg = "Tailscale($tsIp:${effCfg.pcPort}): ${shortErr(t)}"
+                    lastRouteDiagnostic = msg
+                    if (effectiveCtx != null) Prefs.setLastRouteDiagnostic(effectiveCtx, msg)
+                    throw IllegalStateException("Couldn't connect via Tailscale [$msg]")
                 }
-                val dt = SystemClock.elapsedRealtime() - t0
-                recordRouteSuccess(effectiveCtx, ep.routeLabel, dt, diagNotes)
-                return s to ep
+            }
+            ConnectionRoutePref.CLOUDFLARE -> {
+                if (tunnelHost == null) {
+                    throw IllegalStateException("Couldn't connect via Cloudflare Tunnel [No tunnel URL configured]")
+                }
+                val t0 = SystemClock.elapsedRealtime()
+                var s: Socket? = null
+                try {
+                    s = openTlsSocket(tunnelHost, 443, CLOUDFLARE_PROBE_TIMEOUT_MS)
+                    val ep = HybridEndpoint(tunnelHost, 443, "Cloudflare 443", true)
+                    recordRouteSuccess(effectiveCtx, ep.routeLabel, SystemClock.elapsedRealtime() - t0)
+                    return s to ep
+                } catch (t: Throwable) {
+                    runCatching { s?.close() }
+                    val msg = "Cloudflare 443($tunnelHost:443): ${shortErr(t)}"
+                    lastRouteDiagnostic = msg
+                    if (effectiveCtx != null) Prefs.setLastRouteDiagnostic(effectiveCtx, msg)
+                    throw IllegalStateException("Couldn't connect via Cloudflare Tunnel [$msg]")
+                }
+            }
+            ConnectionRoutePref.AUTO -> {
+                // 1 & 2) Local Wi-Fi IP first (900ms timeout, sticky retry, plus UDP auto-discovery)
+                tryLanAndDiscover()?.let { return it }
+
+                // 3) Smart remote priority: Tailscale (100.x.x.x:port, fast 1.5s probe) -> Cloudflare 443.
+                // Whenever Tailscale VPN is active, direct Tailscale ALWAYS takes priority over Cloudflare 443.
+                val remoteCandidates = mutableListOf<Triple<HybridEndpoint, Int, Boolean>>()
+                val preferCloudflareFirst = !tailscaleVpnActive && recentRoute == "Cloudflare 443" && tunnelHost != null
+
+                if (preferCloudflareFirst) {
+                    remoteCandidates.add(Triple(HybridEndpoint(tunnelHost!!, 443, "Cloudflare 443", true), CLOUDFLARE_PROBE_TIMEOUT_MS, true))
+                    if (tsIp.isNotEmpty()) {
+                        remoteCandidates.add(Triple(HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false), TAILSCALE_PROBE_TIMEOUT_MS, false))
+                    }
+                } else {
+                    if (tsIp.isNotEmpty()) {
+                        remoteCandidates.add(Triple(HybridEndpoint(tsIp, effCfg.pcPort, "Tailscale", false), TAILSCALE_PROBE_TIMEOUT_MS, false))
+                    } else if (tailscaleVpnActive) {
+                        diagNotes.add("Tailscale: VPN active (${localIps.tailscaleIp}) but PC tailscale_ip missing")
+                    }
+                    if (tunnelHost != null) {
+                        remoteCandidates.add(Triple(HybridEndpoint(tunnelHost, 443, "Cloudflare 443", true), CLOUDFLARE_PROBE_TIMEOUT_MS, true))
+                    }
+                }
+
+                for ((ep, timeoutMs, isTls) in remoteCandidates) {
+                    val t0 = SystemClock.elapsedRealtime()
+                    var s: Socket? = null
+                    try {
+                        s = if (isTls) {
+                            openTlsSocket(ep.host, ep.port, timeoutMs)
+                        } else {
+                            Socket().apply {
+                                connect(InetSocketAddress(ep.host, ep.port), timeoutMs)
+                                tcpNoDelay = true
+                                soTimeout = 45_000
+                            }
+                        }
+                        val dt = SystemClock.elapsedRealtime() - t0
+                        recordRouteSuccess(effectiveCtx, ep.routeLabel, dt, diagNotes)
+                        return s to ep
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        diagNotes.add("${ep.routeLabel}(${ep.host}:${ep.port}): ${shortErr(t)}")
+                        runCatching { s?.close() }
+                    }
+                }
+                if (NetworkHelper.isCaptivePortalOrUnvalidatedWifi(effectiveCtx)) {
+                    val summary = diagNotes.joinToString("; ")
+                    lastRouteDiagnostic = summary
+                    if (effectiveCtx != null) {
+                        Prefs.setLastRouteStatus(effectiveCtx, "Wi-Fi login required")
+                        Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
+                    }
+                    NensLog.w("Route", "Captive portal Wi-Fi detected: $summary")
+                    throw IllegalStateException("Wi-Fi requires browser login (captive portal)")
+                }
+                val summary = diagNotes.joinToString("; ").ifBlank { lastErr?.message ?: "no route" }
+                lastRouteDiagnostic = summary
+                if (effectiveCtx != null) {
+                    Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
+                }
+                NensLog.e("Route", "PC unreachable (tsVpn=$tailscaleVpnActive, cellular=$cellularOnly): $summary")
+                val hint = if (triedLanDiscovery) "Wi-Fi/Discovery, Tailscale, and Cloudflare 443" else "Wi-Fi, Tailscale, and Cloudflare 443"
+                throw IllegalStateException("PC unreachable via $hint [$summary]")
+            }
+        }
+    }
+
+    fun probeConfiguredRoutes(
+        cfg: PairedPcConfig,
+        ctx: Context?,
+        exclude: ConnectionRoutePref? = null,
+    ): List<RouteProbeResult> {
+        val cellularOnly = NetworkHelper.isCellularOnly(ctx)
+        val out = mutableListOf<RouteProbeResult>()
+        val lanIp = cfg.pcLanIp.trim()
+        if (exclude != ConnectionRoutePref.LOCAL_WIFI && lanIp.isNotEmpty()) {
+            if (cellularOnly) {
+                out.add(RouteProbeResult(ConnectionRoutePref.LOCAL_WIFI, false, error = "Cellular only"))
+            } else {
+                val t0 = SystemClock.elapsedRealtime()
+                var s: Socket? = null
+                try {
+                    s = Socket().apply { connect(InetSocketAddress(lanIp, cfg.pcPort), LAN_CONNECT_TIMEOUT_MS) }
+                    out.add(RouteProbeResult(ConnectionRoutePref.LOCAL_WIFI, true, SystemClock.elapsedRealtime() - t0))
+                } catch (t: Throwable) {
+                    out.add(RouteProbeResult(ConnectionRoutePref.LOCAL_WIFI, false, error = shortErr(t)))
+                } finally {
+                    runCatching { s?.close() }
+                }
+            }
+        }
+        val tsIp = cfg.pcTailscaleIp.trim()
+        if (exclude != ConnectionRoutePref.TAILSCALE && tsIp.isNotEmpty()) {
+            val t0 = SystemClock.elapsedRealtime()
+            var s: Socket? = null
+            try {
+                s = Socket().apply { connect(InetSocketAddress(tsIp, cfg.pcPort), TAILSCALE_PROBE_TIMEOUT_MS) }
+                out.add(RouteProbeResult(ConnectionRoutePref.TAILSCALE, true, SystemClock.elapsedRealtime() - t0))
             } catch (t: Throwable) {
-                lastErr = t
-                diagNotes.add("${ep.routeLabel}(${ep.host}:${ep.port}): ${shortErr(t)}")
+                out.add(RouteProbeResult(ConnectionRoutePref.TAILSCALE, false, error = shortErr(t)))
+            } finally {
                 runCatching { s?.close() }
             }
         }
-        if (NetworkHelper.isCaptivePortalOrUnvalidatedWifi(effectiveCtx)) {
-            val summary = diagNotes.joinToString("; ")
-            lastRouteDiagnostic = summary
-            if (effectiveCtx != null) {
-                Prefs.setLastRouteStatus(effectiveCtx, "Wi-Fi login required")
-                Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
+        val tunnelHost = extractTunnelHost(cfg.pcTunnelUrl)
+        if (exclude != ConnectionRoutePref.CLOUDFLARE && tunnelHost != null) {
+            val t0 = SystemClock.elapsedRealtime()
+            var s: Socket? = null
+            try {
+                s = openTlsSocket(tunnelHost, 443, CLOUDFLARE_PROBE_TIMEOUT_MS)
+                out.add(RouteProbeResult(ConnectionRoutePref.CLOUDFLARE, true, SystemClock.elapsedRealtime() - t0))
+            } catch (t: Throwable) {
+                out.add(RouteProbeResult(ConnectionRoutePref.CLOUDFLARE, false, error = shortErr(t)))
+            } finally {
+                runCatching { s?.close() }
             }
-            NensLog.w("Route", "Captive portal Wi-Fi detected: $summary")
-            throw IllegalStateException("Wi-Fi requires browser login (captive portal)")
         }
-        val summary = diagNotes.joinToString("; ").ifBlank { lastErr?.message ?: "no route" }
-        lastRouteDiagnostic = summary
-        if (effectiveCtx != null) {
-            Prefs.setLastRouteDiagnostic(effectiveCtx, summary)
-        }
-        NensLog.e("Route", "PC unreachable (tsVpn=$tailscaleVpnActive, cellular=$cellularOnly): $summary")
-        val hint = if (triedLanDiscovery) "Wi-Fi/Discovery, Tailscale, and Cloudflare 443" else "Wi-Fi, Tailscale, and Cloudflare 443"
-        throw IllegalStateException("PC unreachable via $hint [$summary]")
+        return out
     }
 
     fun sendHello(ctx: Context, cfg: PairedPcConfig, isPair: Boolean): String {
@@ -2622,6 +2736,38 @@ object HybridClient {
         )
     }
 
+    private class CountingInputStream(
+        private val delegate: InputStream,
+        private val meter: StreamBandwidthMeter,
+        private val onSample: (bytesPerSec: Double, totalBytes: Long) -> Unit,
+    ) : InputStream() {
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b >= 0) {
+                meter.recordBytes(1)?.let { snap ->
+                    onSample(snap.bytesPerSec, snap.totalBytes)
+                }
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) {
+                meter.recordBytes(n)?.let { snap ->
+                    onSample(snap.bytesPerSec, snap.totalBytes)
+                }
+            }
+            return n
+        }
+
+        override fun available(): Int = delegate.available()
+
+        override fun close() {
+            delegate.close()
+        }
+    }
+
     private fun openScreenStreamHttp(
         cfg: PairedPcConfig,
         pathOnly: String,
@@ -2629,6 +2775,8 @@ object HybridClient {
         stopFlag: AtomicBoolean,
         myGlobalGen: Long,
         activeSocketRef: AtomicReference<Socket?>?,
+        bandwidthMeter: StreamBandwidthMeter? = null,
+        onBandwidth: ((bytesPerSec: Double, totalBytes: Long) -> Unit)? = null,
     ): Triple<Socket, String, Pair<String, InputStream>>? {
         var sock: Socket? = null
         try {
@@ -2668,7 +2816,12 @@ object HybridClient {
                 os.write(hdr)
                 os.flush()
 
-                val bufInp = s.getInputStream().buffered(65_536)
+                val rawSockInp = if (bandwidthMeter != null && onBandwidth != null) {
+                    CountingInputStream(s.getInputStream(), bandwidthMeter, onBandwidth)
+                } else {
+                    s.getInputStream()
+                }
+                val bufInp = rawSockInp.buffered(65_536)
                 val hdrBlock = readHeaderBlock(bufInp) ?: error("No stream response")
                 val code = parseHttpStatusCode(hdrBlock)
                 if (code == 426 && !wantStreamEnc && attempt == 0) {
@@ -2726,6 +2879,7 @@ object HybridClient {
         onVideoSize: (width: Int, height: Int) -> Unit,
         onCodecMode: (isH264: Boolean, routeShort: String, fps: Int) -> Unit,
         onMjpegFrame: (Bitmap) -> Unit,
+        onBandwidth: ((bytesPerSec: Double, totalBytes: Long) -> Unit)? = null,
         onError: (String) -> Unit,
     ) {
         val myGlobalGen: Long
@@ -2733,6 +2887,8 @@ object HybridClient {
             myGlobalGen = activeStreamGen.incrementAndGet()
             runCatching { activeStreamSocket.getAndSet(null)?.close() }
         }
+        val bwMeter = if (onBandwidth != null) StreamBandwidthMeter(sampleIntervalMs = 500L) else null
+        bwMeter?.reset()
 
         if (!preferMjpeg) {
             var firstH264Rendered = false
@@ -2767,6 +2923,8 @@ object HybridClient {
                     stopFlag = stopFlag,
                     myGlobalGen = myGlobalGen,
                     activeSocketRef = activeSocketRef,
+                    bandwidthMeter = bwMeter,
+                    onBandwidth = onBandwidth,
                 ) ?: return
                 sock = opened.first
                 val routeShort = shortRouteTag(opened.second)
@@ -2806,6 +2964,7 @@ object HybridClient {
         val mjpegQ = if (sharpQuality) 82 else 45
         val mjpegFps = if (sharpQuality) 15 else 22
         val mjpegW = if (sharpQuality) 1440 else 854
+        bwMeter?.reset()
         streamMjpegScreenInternal(
             cfg = cfg,
             monitorIndex = monitorIndex,
@@ -2815,6 +2974,8 @@ object HybridClient {
             stopFlag = stopFlag,
             myGlobalGen = myGlobalGen,
             activeSocketRef = activeSocketRef,
+            bandwidthMeter = bwMeter,
+            onBandwidth = onBandwidth,
             onRouteConnected = { routeShort, effFps -> onCodecMode(false, routeShort, effFps) },
             onFrame = onMjpegFrame,
             onError = onError,
@@ -2861,6 +3022,8 @@ object HybridClient {
         stopFlag: AtomicBoolean,
         myGlobalGen: Long,
         activeSocketRef: AtomicReference<Socket?>?,
+        bandwidthMeter: StreamBandwidthMeter? = null,
+        onBandwidth: ((bytesPerSec: Double, totalBytes: Long) -> Unit)? = null,
         onRouteConnected: ((routeShort: String, effFps: Int) -> Unit)?,
         onFrame: (Bitmap) -> Unit,
         onError: (String) -> Unit,
@@ -2882,6 +3045,8 @@ object HybridClient {
                 stopFlag = stopFlag,
                 myGlobalGen = myGlobalGen,
                 activeSocketRef = activeSocketRef,
+                bandwidthMeter = bandwidthMeter,
+                onBandwidth = onBandwidth,
             ) ?: return
             sock = opened.first
             val routeShort = shortRouteTag(opened.second)

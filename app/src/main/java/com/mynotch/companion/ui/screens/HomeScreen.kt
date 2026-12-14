@@ -2,12 +2,11 @@ package com.mynotch.companion.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,20 +17,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -44,16 +44,13 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,19 +69,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.mynotch.companion.ConnectionRoutePref
 import com.mynotch.companion.NetworkHelper
-import com.mynotch.companion.PairedPcConfig
 import com.mynotch.companion.QueuedTransferItem
 import com.mynotch.companion.QueuedTransferStatus
 import com.mynotch.companion.R
@@ -101,7 +96,6 @@ import com.mynotch.companion.ui.theme.NensColors
 import com.mynotch.companion.ui.theme.TabularStyle
 import com.mynotch.companion.ui.theme.nensTactilePress
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,7 +106,10 @@ fun HomeScreen(
     state: NensUiState,
     onRefresh: () -> Unit,
     onScanQr: () -> Unit,
-    onSwitchPc: (PairedPcConfig) -> Unit,
+    onOpenPcSheet: () -> Unit,
+    onOpenRouteSheet: () -> Unit,
+    onSelectRecommendedRoute: (ConnectionRoutePref) -> Unit,
+    onDismissRouteRecommendation: () -> Unit,
     onPing: () -> Unit,
     onOpenRemoteTab: () -> Unit,
     onMediaAction: (String) -> Unit,
@@ -123,20 +120,14 @@ fun HomeScreen(
     onFocusToggleTimer: () -> Unit,
     onFocusToggleDnd: () -> Unit,
     onScanDocument: () -> Unit,
-    onOpenWebcam: () -> Unit,
     onOpenVoiceMemo: () -> Unit,
-    onQuickScreenshot: () -> Unit,
     onSendFiles: () -> Unit,
     onPushClipboard: () -> Unit,
-    onOpenTrackpadActivity: () -> Unit,
     onOpenTransfer: (TransferRecord) -> Unit,
     loadTransferThumb: suspend (TransferRecord) -> Bitmap?,
     onCancelQueuedTransfer: (String) -> Unit,
     onRetryQueuedTransfer: (String) -> Unit,
     onClearFinishedTransfers: () -> Unit,
-    onSaveScreenshot: (Bitmap, String) -> Unit,
-    onShareScreenshot: (Bitmap) -> Unit,
-    onDismissScreenshot: () -> Unit,
 ) {
     val cfg = state.pairedPc
     val paired = cfg != null
@@ -152,119 +143,80 @@ fun HomeScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 1. Clean Header Bar: Nens + LITHO ▾ PC Selector Pill + AES v2 Badge + QR
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text(
-                            text = "Nens",
+                            text = stringResource(R.string.home_title),
                             color = NensColors.TextPrimary,
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.7).sp,
                         )
                         if (paired) {
-                            var showPcMenu by remember { mutableStateOf(false) }
                             val pcChipInteraction = remember { MutableInteractionSource() }
-                            Box {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = NensColors.CardSurfaceHi,
-                                    border = BorderStroke(0.5.dp, NensColors.HairlineRim),
-                                    modifier = Modifier
-                                        .nensTactilePress(pcChipInteraction, pressedScale = 0.94f)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable(
-                                            interactionSource = pcChipInteraction,
-                                            indication = null,
-                                        ) { showPcMenu = true },
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = NensColors.CardSurfaceHi,
+                                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                                modifier = Modifier
+                                    .nensTactilePress(pcChipInteraction, pressedScale = 0.94f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(
+                                        interactionSource = pcChipInteraction,
+                                        indication = null,
+                                        onClick = onOpenPcSheet,
+                                    ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = cfg?.pcName ?: "PC",
-                                            color = NensColors.AccentCyan,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Spacer(Modifier.width(2.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.ExpandMore,
-                                            contentDescription = "Switch PC",
-                                            tint = NensColors.AccentCyan,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showPcMenu,
-                                    onDismissRequest = { showPcMenu = false },
-                                    containerColor = NensColors.CardSurfaceHi,
-                                ) {
-                                    state.pairedPcs.forEach { pc ->
-                                        val isCur = pc.token == cfg?.token
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = pc.pcName,
-                                                    color = if (isCur) NensColors.AccentCyan else NensColors.TextPrimary,
-                                                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                                                )
-                                            },
-                                            trailingIcon = if (isCur) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = null,
-                                                        tint = NensColors.AccentCyan,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
-                                            } else null,
-                                            onClick = {
-                                                showPcMenu = false
-                                                onSwitchPc(pc)
-                                            },
-                                        )
-                                    }
-                                    HorizontalDivider(color = NensColors.HairlineRim)
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "+ Pair Another PC",
-                                                color = NensColors.AccentEmerald,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        },
-                                        onClick = {
-                                            showPcMenu = false
-                                            onScanQr()
-                                        },
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (state.isOnline) NensColors.AccentEmerald else NensColors.AccentAmber),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = cfg?.pcName ?: "PC",
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = "Switch PC",
+                                        tint = NensColors.TextSecondary,
+                                        modifier = Modifier.size(14.dp),
                                     )
                                 }
                             }
-                        } else {
-                            Text(
-                                text = "Not paired with a Windows PC",
-                                color = NensColors.TextSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         NensStatusPill(
                             isPaired = paired,
                             isOnline = state.isOnline,
@@ -274,7 +226,7 @@ fun HomeScreen(
                         )
                         NensIconButton(
                             icon = Icons.Rounded.QrCodeScanner,
-                            contentDescription = if (paired) "Re-Pair QR" else "Scan QR",
+                            contentDescription = if (paired) "Pair Another PC" else "Scan QR",
                             tint = NensColors.AccentCyan,
                             onClick = onScanQr,
                         )
@@ -320,40 +272,245 @@ fun HomeScreen(
                     }
                 }
             } else {
-                // Hero Bento Row: Connection / Battery + Live Mini Media
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                // Smart Route Failure Recommendation Banner
+                item(key = "route_recommendation_banner") {
+                    val rec = state.routeRecommendation
+                    AnimatedVisibility(
+                        visible = rec != null,
+                        enter = MotionSpecs.collapseEnter(),
+                        exit = MotionSpecs.collapseExit(),
                     ) {
-                        NensCard(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(14.dp),
-                        ) {
-                            Row(
+                        if (rec != null) {
+                            Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                shape = RoundedCornerShape(20.dp),
+                                color = NensColors.AccentAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(0.5.dp, NensColors.AccentAmber.copy(alpha = 0.34f)),
                             ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = NensColors.AccentAmber,
+                                            modifier = Modifier
+                                                .padding(top = 1.dp)
+                                                .size(18.dp),
+                                        )
+                                        Text(
+                                            text = rec.bannerText,
+                                            color = NensColors.TextPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            lineHeight = 17.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = onDismissRouteRecommendation,
+                                            modifier = Modifier.size(24.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Dismiss",
+                                                tint = NensColors.TextSecondary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    rec.recommendedRoute?.let { targetRoute ->
+                                        val switchInt = remember { MutableInteractionSource() }
+                                        Button(
+                                            onClick = { onSelectRecommendedRoute(targetRoute) },
+                                            interactionSource = switchInt,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(40.dp)
+                                                .nensTactilePress(switchInt),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = NensColors.AccentAmber,
+                                                contentColor = NensColors.OledBlack,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = "Switch to ${targetRoute.displayLabel}" +
+                                                    (rec.recommendedLatencyMs?.let { " (${it}ms)" } ?: ""),
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Full-Width Hero Connection & Route Card
+                item(key = "hero_connection_card") {
+                    val activeRouteDisplay = when {
+                        state.isOnline -> state.routeLabel
+                            .removePrefix("Connected · ")
+                            .replace(Regex("""\s*\(\d+\s*ms\)"""), "")
+                            .trim()
+                        state.preferredRoute != ConnectionRoutePref.AUTO -> "${state.preferredRoute.displayLabel} (Offline)"
+                        else -> state.routeLabel
+                    }
+                    val routeAccent = when {
+                        !state.isOnline -> NensColors.AccentRose
+                        activeRouteDisplay.contains("Cloudflare", ignoreCase = true) -> NensColors.AccentViolet
+                        activeRouteDisplay.contains("Tailscale", ignoreCase = true) -> NensColors.AccentCyan
+                        else -> NensColors.AccentEmerald
+                    }
+                    NensCard(
+                        containerColor = NensColors.CardSurface,
+                        cornerRadius = 24.dp,
+                        contentPadding = PaddingValues(16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val routePillInt = remember { MutableInteractionSource() }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = routeAccent.copy(alpha = 0.13f),
+                                border = BorderStroke(0.5.dp, routeAccent.copy(alpha = 0.30f)),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .nensTactilePress(routePillInt, pressedScale = 0.95f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(
+                                        interactionSource = routePillInt,
+                                        indication = null,
+                                        onClick = onOpenRouteSheet,
+                                    ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Wifi,
+                                        contentDescription = "Route",
+                                        tint = routeAccent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = activeRouteDisplay,
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (st != null && state.isOnline) {
+                                        Text(
+                                            text = " · ",
+                                            color = NensColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                        )
+                                        OdometerText(
+                                            text = "${st.latencyMs}ms",
+                                            color = routeAccent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = "Change Route",
+                                        tint = NensColors.TextSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.width(8.dp))
+
+                            NensPillChip(
+                                label = "Ping",
+                                selected = state.isOnline,
+                                accent = NensColors.AccentCyan,
+                                onClick = onPing,
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = "Connection",
+                                    text = if (state.preferredRoute == ConnectionRoutePref.AUTO) {
+                                        "Auto Route · ${cfg!!.pcLanIp.ifBlank { cfg.pcTailscaleIp.ifBlank { "Tunnel" } }}"
+                                    } else {
+                                        "Pinned: ${state.preferredRoute.displayLabel}"
+                                    },
+                                    style = TabularStyle,
                                     color = NensColors.TextSecondary,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                if (st?.hasBattery == true) {
-                                    val batColor = if (!st.batteryCharging && st.batteryPct < 20) {
-                                        NensColors.AccentRose
-                                    } else {
-                                        NensColors.AccentEmerald
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "Phone ",
+                                        color = NensColors.TextMuted,
+                                        fontSize = 11.5.sp,
+                                    )
+                                    OdometerText(
+                                        text = state.phoneBatteryPct?.let { "$it%" } ?: "—",
+                                        color = NensColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = " · ${if (state.usbPlugged) "USB" else state.localIps.lanIp.ifBlank { "Wi-Fi" }}",
+                                        style = TabularStyle,
+                                        color = NensColors.TextMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            if (st?.hasBattery == true) {
+                                val batColor = if (!st.batteryCharging && st.batteryPct < 20) {
+                                    NensColors.AccentRose
+                                } else {
+                                    NensColors.AccentEmerald
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = batColor.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.5.dp, batColor.copy(alpha = 0.25f)),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    ) {
                                         Icon(
                                             imageVector = if (st.batteryCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                                             contentDescription = "PC Battery",
                                             tint = batColor,
                                             modifier = Modifier.size(14.dp),
                                         )
+                                        Spacer(Modifier.width(3.dp))
                                         OdometerText(
                                             text = "${st.batteryPct}%",
                                             color = batColor,
@@ -363,211 +520,99 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = state.routeLabel,
-                                color = NensColors.TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "LAN ${cfg!!.pcLanIp.ifBlank { "—" }}:${cfg.pcPort}",
-                                style = TabularStyle,
-                                color = NensColors.TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "Phone ",
-                                    color = NensColors.TextMuted,
-                                    fontSize = 11.sp,
-                                )
-                                OdometerText(
-                                    text = state.phoneBatteryPct?.let { "$it%" } ?: "—",
-                                    color = NensColors.TextMuted,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Normal,
-                                )
-                                Text(
-                                    text = " · ${if (state.usbPlugged) "USB" else state.localIps.lanIp.ifBlank { "Wi-Fi" }}",
-                                    color = NensColors.TextMuted,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                NensPillChip(
-                                    label = "Ping PC",
-                                    selected = state.isOnline,
-                                    accent = NensColors.AccentCyan,
-                                    onClick = onPing,
-                                )
-                                if (st != null && state.isOnline) {
-                                    OdometerText(
-                                        text = "${st.latencyMs}ms",
-                                        color = NensColors.AccentCyan,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
                         }
+                    }
+                }
 
-                        val activeSession = st?.sessions?.firstOrNull { it.sessionId == state.selectedSessionId }
-                            ?: st?.sessions?.firstOrNull { it.isActive }
-                            ?: st?.sessions?.firstOrNull()
-                        val trackTitle = activeSession?.title?.takeIf { it.isNotBlank() }
-                            ?: st?.trackTitle?.takeIf { it.isNotBlank() }
-                        val trackArtist = activeSession?.artist?.takeIf { it.isNotBlank() }
-                            ?: st?.trackArtist.orEmpty()
-                        val playing = activeSession?.isPlaying ?: (st?.isPlaying == true)
-                        val hasMedia = trackTitle != null && (st?.hasMedia == true || activeSession != null)
-                        val rgb = st?.ambientRgb
-                        val glowColor = if (rgb != null && rgb.size >= 3 && hasMedia) {
-                            Color(rgb[0].coerceIn(40, 255), rgb[1].coerceIn(40, 255), rgb[2].coerceIn(40, 255))
-                        } else {
-                            NensColors.AccentCyan
-                        }
+                // 3. Optional Full-Width Compact Now Playing Strip (shown only when media is active)
+                val activeSession = st?.sessions?.firstOrNull { it.sessionId == state.selectedSessionId }
+                    ?: st?.sessions?.firstOrNull { it.isActive }
+                    ?: st?.sessions?.firstOrNull()
+                val trackTitle = activeSession?.title?.takeIf { it.isNotBlank() }
+                    ?: st?.trackTitle?.takeIf { it.isNotBlank() }
+                val trackArtist = activeSession?.artist?.takeIf { it.isNotBlank() }
+                    ?: st?.trackArtist.orEmpty()
+                val playing = activeSession?.isPlaying ?: (st?.isPlaying == true)
+                val hasMedia = trackTitle != null && (st?.hasMedia == true || activeSession != null)
 
+                if (hasMedia && state.isOnline) {
+                    item(key = "home_compact_media_pill") {
                         NensCard(
-                            modifier = Modifier.weight(1f),
                             containerColor = NensColors.CardSurface,
-                            contentPadding = PaddingValues(14.dp),
+                            cornerRadius = 20.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             onClick = onOpenRemoteTab,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.radialGradient(
-                                            colors = listOf(glowColor.copy(alpha = 0.22f), Color.Transparent),
-                                        )
-                                    ),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Column {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                if (state.albumArt != null) {
+                                    Image(
+                                        bitmap = state.albumArt.asImageBitmap(),
+                                        contentDescription = "Album Art",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(NensColors.CardSurfaceHi),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        if (state.albumArt != null) {
-                                            Image(
-                                                bitmap = state.albumArt.asImageBitmap(),
-                                                contentDescription = "Album Art",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(12.dp)),
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(NensColors.CardSurfaceHi),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PlayArrow,
-                                                    contentDescription = null,
-                                                    tint = NensColors.AccentCyan,
-                                                    modifier = Modifier.size(22.dp),
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = trackTitle ?: "No PC Media",
-                                                color = NensColors.TextPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = if (hasMedia) {
-                                                    trackArtist.ifBlank { if (playing) "Playing" else "Paused" }
-                                                } else {
-                                                    "Tap for Remote"
-                                                },
-                                                color = NensColors.TextSecondary,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        val playInteraction = remember { MutableInteractionSource() }
-                                        val nextInteraction = remember { MutableInteractionSource() }
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = NensColors.CardSurfaceHi,
-                                            border = BorderStroke(0.5.dp, NensColors.HairlineRim),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(34.dp)
-                                                .nensTactilePress(playInteraction, pressedScale = 0.93f)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable(
-                                                    interactionSource = playInteraction,
-                                                    indication = null,
-                                                ) { onMediaAction("play_pause") },
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                    contentDescription = "Play Pause",
-                                                    tint = NensColors.TextPrimary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = NensColors.CardSurfaceHi,
-                                            border = BorderStroke(0.5.dp, NensColors.HairlineRim),
-                                            modifier = Modifier
-                                                .width(42.dp)
-                                                .height(34.dp)
-                                                .nensTactilePress(nextInteraction, pressedScale = 0.92f)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable(
-                                                    interactionSource = nextInteraction,
-                                                    indication = null,
-                                                ) { onMediaAction("next") },
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.SkipNext,
-                                                    contentDescription = "Next Track",
-                                                    tint = NensColors.TextPrimary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = NensColors.AccentCyan,
+                                            modifier = Modifier.size(20.dp),
+                                        )
                                     }
                                 }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = trackTitle ?: "",
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = trackArtist.ifBlank { if (playing) "Playing on PC" else "Paused" },
+                                        color = NensColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                NensIconButton(
+                                    icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play Pause",
+                                    size = 34.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 11.dp,
+                                    onClick = { onMediaAction("play_pause") },
+                                )
+                                NensIconButton(
+                                    icon = Icons.Rounded.SkipNext,
+                                    contentDescription = "Next Track",
+                                    size = 34.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 11.dp,
+                                    onClick = { onMediaAction("next") },
+                                )
                             }
                         }
                     }
                 }
             }
 
+            // Live Focus Sync Card (when active)
             val focus = state.focusStatus
             if (paired && focus != null && (focus.timerRunning || focus.paused || focus.deepFocus)) {
                 item(key = "live_focus_sync_card") {
@@ -677,17 +722,57 @@ fun HomeScreen(
                 }
             }
 
-            item {
+            // 4. Compact Horizontal Quick-Action Pill Strip (1-Tap Actions)
+            item(key = "quick_action_pills") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompactQuickActionPill(
+                        label = stringResource(R.string.action_send_files),
+                        icon = Icons.Rounded.UploadFile,
+                        accent = NensColors.AccentCyan,
+                        enabled = paired,
+                        onClick = onSendFiles,
+                    )
+                    CompactQuickActionPill(
+                        label = stringResource(R.string.action_push_clip),
+                        icon = Icons.Rounded.ContentCopy,
+                        accent = NensColors.AccentAmber,
+                        enabled = paired,
+                        onClick = onPushClipboard,
+                    )
+                    CompactQuickActionPill(
+                        label = stringResource(R.string.action_voice_memo),
+                        icon = Icons.Rounded.Mic,
+                        accent = NensColors.AccentRose,
+                        enabled = paired,
+                        onClick = onOpenVoiceMemo,
+                    )
+                    CompactQuickActionPill(
+                        label = stringResource(R.string.action_scan_pdf),
+                        icon = Icons.Rounded.DocumentScanner,
+                        accent = NensColors.AccentEmerald,
+                        enabled = paired,
+                        onClick = onScanDocument,
+                    )
+                }
+            }
+
+            // 5. Clean 2x2 Core Tools Bento Grid (Zero Duplicates)
+            item(key = "core_tools_header") {
                 Text(
-                    text = stringResource(R.string.home_quick_actions),
+                    text = stringResource(R.string.home_core_tools),
                     color = NensColors.TextSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                    modifier = Modifier.padding(top = 2.dp, start = 4.dp),
                 )
             }
 
-            item {
+            item(key = "core_tools_bento") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NensBentoButton(
@@ -740,81 +825,10 @@ fun HomeScreen(
                             onClick = onOpenNotes,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NensBentoButton(
-                            title = stringResource(R.string.action_scan_doc),
-                            subtitle = stringResource(R.string.action_scan_doc_sub),
-                            icon = Icons.Rounded.DocumentScanner,
-                            accent = NensColors.AccentAmber,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onScanDocument,
-                        )
-                        NensBentoButton(
-                            title = stringResource(R.string.action_webcam),
-                            subtitle = stringResource(R.string.action_webcam_sub),
-                            icon = Icons.Rounded.Videocam,
-                            accent = NensColors.AccentCyan,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onOpenWebcam,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NensBentoButton(
-                            title = stringResource(R.string.action_voice_memo),
-                            subtitle = stringResource(R.string.action_voice_memo_sub),
-                            icon = Icons.Rounded.Mic,
-                            accent = NensColors.AccentRose,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onOpenVoiceMemo,
-                        )
-                        NensBentoButton(
-                            title = stringResource(R.string.action_screenshot),
-                            subtitle = stringResource(R.string.action_screenshot_sub),
-                            icon = Icons.Rounded.ScreenshotMonitor,
-                            accent = NensColors.AccentEmerald,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onQuickScreenshot,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NensBentoButton(
-                            title = stringResource(R.string.action_send_files),
-                            subtitle = stringResource(R.string.action_send_files_sub),
-                            icon = Icons.Rounded.UploadFile,
-                            accent = NensColors.AccentCyan,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onSendFiles,
-                        )
-                        NensBentoButton(
-                            title = stringResource(R.string.action_push_clip),
-                            subtitle = stringResource(R.string.action_push_clip_sub),
-                            icon = Icons.Rounded.ContentCopy,
-                            accent = NensColors.AccentAmber,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onPushClipboard,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        NensBentoButton(
-                            title = stringResource(R.string.action_live_pad),
-                            subtitle = stringResource(R.string.action_live_pad_sub),
-                            icon = Icons.Rounded.TouchApp,
-                            accent = NensColors.AccentViolet,
-                            enabled = paired,
-                            modifier = Modifier.weight(1f),
-                            onClick = onOpenTrackpadActivity,
-                        )
-                        Spacer(Modifier.weight(1f))
-                    }
                 }
             }
 
+            // Active Transfer Queue
             if (state.transferQueue.isNotEmpty()) {
                 val hasFinished = state.transferQueue.any {
                     it.status == QueuedTransferStatus.COMPLETED ||
@@ -858,9 +872,10 @@ fun HomeScreen(
                 }
             }
 
+            // 6. iOS Inset-Grouped Recent Transfers Section
             item {
                 Text(
-                    text = "Recent Transfers",
+                    text = stringResource(R.string.home_recent_transfers),
                     color = NensColors.TextSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -879,114 +894,27 @@ fun HomeScreen(
                     }
                 }
             } else {
-                items(
-                    items = state.recentTransfers.take(15),
-                    key = { "${it.timestampMs}_${it.fileName}" },
-                ) { rec ->
-                    RecentTransferRow(
-                        rec = rec,
-                        modifier = Modifier.animateItem(),
-                        loadThumb = loadTransferThumb,
-                        onClick = { onOpenTransfer(rec) },
-                    )
-                }
-            }
-        }
-    }
-
-    val preview = state.screenshotPreview
-    if (preview != null) {
-        val (bmp, pcName, route) = preview
-        val dialogScale = remember(preview) { Animatable(0.92f) }
-        val dialogAlpha = remember(preview) { Animatable(0f) }
-        LaunchedEffect(preview) {
-            launch { dialogScale.animateTo(1f, MotionSpecs.ModalSpring) }
-            launch { dialogAlpha.animateTo(1f, tween(180)) }
-        }
-        Dialog(onDismissRequest = onDismissScreenshot) {
-            NensCard(
-                modifier = Modifier.graphicsLayer {
-                    val s = dialogScale.value
-                    scaleX = s
-                    scaleY = s
-                    alpha = dialogAlpha.value
-                },
-                cornerRadius = 26.dp,
-                containerColor = NensColors.CardElevated,
-                borderColor = NensColors.HairlineStrong,
-                contentPadding = PaddingValues(18.dp),
-            ) {
-                Text(
-                    text = "PC Screenshot",
-                    color = NensColors.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "$pcName · ${bmp.width}×${bmp.height} · via $route",
-                    style = TabularStyle,
-                    color = NensColors.TextSecondary,
-                    fontSize = 12.sp,
-                )
-                Spacer(Modifier.height(12.dp))
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "PC Screenshot",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(NensColors.OledBlack),
-                )
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val saveInt = remember { MutableInteractionSource() }
-                    val shareInt = remember { MutableInteractionSource() }
-                    val closeInt = remember { MutableInteractionSource() }
-                    Button(
-                        onClick = { onSaveScreenshot(bmp, pcName) },
-                        interactionSource = saveInt,
-                        modifier = Modifier
-                            .weight(1f)
-                            .nensTactilePress(saveInt),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NensColors.AccentEmerald,
-                            contentColor = NensColors.OledBlack,
-                        ),
+                item(key = "recent_transfers_grouped_card") {
+                    val visible = state.recentTransfers.take(15)
+                    NensCard(
+                        containerColor = NensColors.CardSurface,
+                        cornerRadius = 24.dp,
+                        contentPadding = PaddingValues(0.dp),
                     ) {
-                        Text(stringResource(R.string.home_save), fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = { onShareScreenshot(bmp) },
-                        interactionSource = shareInt,
-                        modifier = Modifier
-                            .weight(1f)
-                            .nensTactilePress(shareInt),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NensColors.AccentCyan,
-                            contentColor = NensColors.OledBlack,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.home_share), fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = onDismissScreenshot,
-                        interactionSource = closeInt,
-                        modifier = Modifier.nensTactilePress(closeInt),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NensColors.CardSurfaceHi,
-                            contentColor = NensColors.TextPrimary,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.home_close))
+                        visible.forEachIndexed { idx, rec ->
+                            RecentTransferGroupedRow(
+                                rec = rec,
+                                loadThumb = loadTransferThumb,
+                                onClick = { onOpenTransfer(rec) },
+                            )
+                            if (idx < visible.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 66.dp, end = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = NensColors.HairlineRim,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -995,9 +923,54 @@ fun HomeScreen(
 }
 
 @Composable
-private fun RecentTransferRow(
+private fun CompactQuickActionPill(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        modifier = Modifier
+            .nensTactilePress(interactionSource, enabled = enabled, pressedScale = 0.94f)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        shape = RoundedCornerShape(999.dp),
+        color = if (enabled) NensColors.CardSurfaceHi else NensColors.CardSurfaceHi.copy(alpha = 0.5f),
+        border = BorderStroke(0.5.dp, if (enabled) NensColors.HairlineRim else Color.Transparent),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (enabled) accent else NensColors.TextMuted,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                color = if (enabled) NensColors.TextPrimary else NensColors.TextMuted,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentTransferGroupedRow(
     rec: TransferRecord,
-    modifier: Modifier = Modifier,
     loadThumb: suspend (TransferRecord) -> Bitmap?,
     onClick: () -> Unit,
 ) {
@@ -1015,60 +988,61 @@ private fun RecentTransferRow(
     val timeStr = remember(rec.timestampMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(rec.timestampMs))
     }
+    val rowInteraction = remember { MutableInteractionSource() }
 
-    NensCard(
-        modifier = modifier,
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(12.dp),
-        onClick = onClick,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(NensColors.CardSurfaceHi),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(NensColors.CardSurfaceHi),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    thumb != null -> Image(
-                        bitmap = thumb!!.asImageBitmap(),
-                        contentDescription = rec.fileName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    loading -> NensShimmerBox(modifier = Modifier.fillMaxSize(), cornerRadius = 12.dp)
-                    else -> Icon(
-                        imageVector = if (isIncoming) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                        contentDescription = rec.direction,
-                        tint = if (isIncoming) NensColors.AccentEmerald else NensColors.AccentCyan,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = rec.fileName,
-                    color = NensColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            when {
+                thumb != null -> Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = rec.fileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${rec.direction} · ${NetworkHelper.formatBytes(rec.bytes)} · ${rec.route} · $timeStr",
-                    style = TabularStyle,
-                    color = NensColors.TextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                loading -> NensShimmerBox(modifier = Modifier.fillMaxSize(), cornerRadius = 11.dp)
+                else -> Icon(
+                    imageVector = if (isIncoming) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                    contentDescription = rec.direction,
+                    tint = if (isIncoming) NensColors.AccentEmerald else NensColors.AccentCyan,
+                    modifier = Modifier.size(18.dp),
                 )
             }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = rec.fileName,
+                color = NensColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "${rec.direction} · ${NetworkHelper.formatBytes(rec.bytes)} · ${rec.route} · $timeStr",
+                style = TabularStyle,
+                color = NensColors.TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

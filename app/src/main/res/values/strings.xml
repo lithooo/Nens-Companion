@@ -32,6 +32,9 @@
     <string name="perm_copy_adb">Copy ADB Cmd</string>
 
     <string name="settings_security_title">Security &amp; Connection</string>
+    <string name="settings_connection_route_title">Connection Route</string>
+    <string name="settings_media_notif_title">PC Media Notification</string>
+    <string name="settings_media_notif_sub">Show swipe-dismissible PC media controls in Android shade</string>
     <string name="settings_strict_aes_title">Strict AES-256-GCM Only</string>
     <string name="settings_strict_aes_sub">Require v2 AAD + timestamp verification; reject plain or v1 LAN payloads</string>
     <string name="settings_auto_clip_title">Auto Clipboard Sync</string>
@@ -70,6 +73,7 @@
     <string name="home_unpaired">Unpaired</string>
     <string name="home_scan_qr_pair">Scan QR to Pair</string>
     <string name="home_quick_actions">Quick Actions</string>
+    <string name="home_core_tools">Core Tools</string>
     <string name="home_recent_transfers">Recent Transfers</string>
     <string name="home_clear">Clear</string>
     <string name="home_save">Save</string>
@@ -82,6 +86,7 @@
     <string name="action_focus_mixer">Focus Mixer</string>
     <string name="action_focus_mixer_sub">Timer &amp; 9 sounds</string>
     <string name="action_scan_doc">Scan Doc -> PDF</string>
+    <string name="action_scan_pdf">Scan PDF</string>
     <string name="action_scan_doc_sub">Multi-page A4</string>
     <string name="action_webcam">Wireless Cam</string>
     <string name="action_webcam_sub">Stream to Mirror</string>

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -82,6 +84,8 @@ fun SettingsScreen(
     onGrantOverlay: () -> Unit,
     onCopyReadLogsCmd: () -> Unit,
     onToggleStrictEncryption: (Boolean) -> Unit,
+    onOpenRouteSheet: () -> Unit,
+    onToggleMediaNotification: (Boolean) -> Unit,
     onSwitchPc: (PairedPcConfig) -> Unit,
     onRemovePc: (PairedPcConfig) -> Unit,
     onRePairQr: () -> Unit,
@@ -110,7 +114,8 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(NensColors.OledBlack)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -296,6 +301,71 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(12.dp))
 
+                val routeBtnInt = remember { MutableInteractionSource() }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .nensTactilePress(routeBtnInt, pressedScale = 0.97f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(
+                            interactionSource = routeBtnInt,
+                            indication = null,
+                            onClick = onOpenRouteSheet,
+                        ),
+                    shape = RoundedCornerShape(16.dp),
+                    color = NensColors.CardSurfaceHi,
+                    border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = null,
+                                tint = NensColors.AccentCyan,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.settings_connection_route_title),
+                                    color = NensColors.TextPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = state.preferredRoute.displayLabel,
+                                    color = NensColors.AccentCyan,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "Choose Route",
+                            tint = NensColors.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_media_notif_title),
+                    subtitle = stringResource(R.string.settings_media_notif_sub),
+                    checked = sets.mediaNotificationEnabled,
+                    accent = NensColors.AccentCyan,
+                    onCheckedChange = onToggleMediaNotification,
+                )
                 SettingsSwitchRow(
                     title = stringResource(R.string.settings_strict_aes_title),
                     subtitle = stringResource(R.string.settings_strict_aes_sub),

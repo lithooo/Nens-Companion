@@ -5,12 +5,14 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import com.mynotch.companion.AppAudioSessionItem
 import com.mynotch.companion.AudioOutputDeviceItem
+import com.mynotch.companion.ConnectionRoutePref
 import com.mynotch.companion.LocalIps
 import com.mynotch.companion.MonitorInfo
 import com.mynotch.companion.PairedPcConfig
 import com.mynotch.companion.QueuedTransferItem
 import com.mynotch.companion.RemoteFocusStatus
 import com.mynotch.companion.RemotePcStatus
+import com.mynotch.companion.RouteRecommendation
 import com.mynotch.companion.SystemStatsSnapshot
 import com.mynotch.companion.TransferRecord
 
@@ -36,6 +38,7 @@ data class CompanionSettingsState(
     val directTouch: Boolean = false,
     val streamSharp: Boolean = false,
     val streamPreferMjpeg: Boolean = false,
+    val mediaNotificationEnabled: Boolean = true,
     val appLanguage: String = "en",
 )
 
@@ -44,7 +47,7 @@ data class NensUiState(
     val pairedPc: PairedPcConfig? = null,
     val pairedPcs: List<PairedPcConfig> = emptyList(),
     val localIps: LocalIps = LocalIps("", ""),
-    val appVersion: String = "5.0.0",
+    val appVersion: String = "5.1.0",
     val updateChecking: Boolean = false,
     val availableUpdateTag: String? = null,
     val availableUpdateUrl: String? = null,
@@ -55,6 +58,9 @@ data class NensUiState(
     val phoneBatteryPct: Int? = null,
     val usbPlugged: Boolean = false,
     val routeLabel: String = "Checking...",
+    val preferredRoute: ConnectionRoutePref = ConnectionRoutePref.AUTO,
+    val routeRecommendation: RouteRecommendation? = null,
+    val routeProbing: Boolean = false,
     val lastSeenText: String = "Never",
     val encV2Active: Boolean = false,
     val isCellularOnly: Boolean = false,

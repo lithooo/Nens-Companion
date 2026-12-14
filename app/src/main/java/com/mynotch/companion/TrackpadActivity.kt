@@ -75,7 +75,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -140,6 +142,8 @@ class TrackpadActivity : AppCompatActivity() {
     private var hudRouteTag by mutableStateOf("LAN")
     private var hudCodecLabel by mutableStateOf("H.264")
     private var hudFps by mutableIntStateOf(60)
+    private var hudRateBps by mutableDoubleStateOf(0.0)
+    private var hudTotalBytes by mutableLongStateOf(0L)
     private var videoW by mutableIntStateOf(0)
     private var videoH by mutableIntStateOf(0)
     private var isActivityResumed = false
@@ -230,7 +234,11 @@ class TrackpadActivity : AppCompatActivity() {
                     liveScreenOn = liveScreenOn,
                     sharpQuality = sharpQuality,
                     preferMjpeg = preferMjpeg,
-                    hudText = if (liveScreenOn) "$hudRouteTag · $hudCodecLabel · $hudFps FPS" else "$hudRouteTag · Standby",
+                    hudText = if (liveScreenOn) {
+                        "$hudRouteTag · $hudCodecLabel · $hudFps FPS · ${StreamBandwidthMeter.formatHudSuffix(hudRateBps, hudTotalBytes)}"
+                    } else {
+                        "$hudRouteTag · Standby"
+                    },
                     directTouch = directTouch,
                     isFullscreen = isFullscreen,
                     kbBarExpanded = kbBarExpanded,
@@ -675,6 +683,8 @@ class TrackpadActivity : AppCompatActivity() {
         val mjpegOnly = preferMjpeg
         usingH264 = !mjpegOnly
         hudCodecLabel = if (mjpegOnly) "MJPEG" else "H.264"
+        hudRateBps = 0.0
+        hudTotalBytes = 0L
         syncSurfaceVisibility()
 
         val t = Thread({
@@ -721,6 +731,16 @@ class TrackpadActivity : AppCompatActivity() {
                         }
                     }
                 },
+                onBandwidth = { bps, total ->
+                    if (!flag.get() && streamGen.get() == gen) {
+                        runOnUiThread {
+                            if (!flag.get() && streamGen.get() == gen) {
+                                hudRateBps = bps
+                                hudTotalBytes = total
+                            }
+                        }
+                    }
+                },
                 onError = { err ->
                     runOnUiThread {
                         if (liveScreenOn && !flag.get() && streamGen.get() == gen) {
@@ -743,6 +763,8 @@ class TrackpadActivity : AppCompatActivity() {
         runCatching { streamSocketRef.getAndSet(null)?.close() }
         streamThread?.interrupt()
         streamThread = null
+        hudRateBps = 0.0
+        hudTotalBytes = 0L
     }
 
     private fun currentVideoSize(): Pair<Float, Float>? {

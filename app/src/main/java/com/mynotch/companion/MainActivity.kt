@@ -55,7 +55,9 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -66,6 +68,9 @@ import androidx.core.content.FileProvider
 import androidx.core.os.LocaleListCompat
 import com.mynotch.companion.ui.components.NensNavItem
 import com.mynotch.companion.ui.components.NensSpringBottomBar
+import com.mynotch.companion.ui.components.ObsidianPcSelectorSheet
+import com.mynotch.companion.ui.components.ObsidianRouteSwitcherSheet
+import com.mynotch.companion.ui.components.ScreenshotPreviewDialog
 import com.mynotch.companion.ui.screens.CompanionSettingsState
 import com.mynotch.companion.ui.screens.HomeScreen
 import com.mynotch.companion.ui.screens.NensUiState
@@ -179,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         MyNotchReceiverService.ensureChannels(this)
         HybridClient.warmContext(this)
         HybridClient.strictEncryptionEnabled = Prefs.isStrictEncryptionEnabled(this)
+        HybridClient.preferredRoute = Prefs.getPreferredRoute(this)
         if (Prefs.getPairedPc(this) != null) {
             MyNotchReceiverService.start(this)
         }
@@ -202,6 +208,8 @@ class MainActivity : AppCompatActivity() {
             val st by uiState.collectAsState()
             val queue by TransferQueueManager.items.collectAsState()
             val curTab by activeTabFlow.collectAsState()
+            var showPcSheet by remember { mutableStateOf(false) }
+            var showRouteSheet by remember { mutableStateOf(false) }
 
             LaunchedEffect(queue) {
                 uiState.update { it.copy(transferQueue = queue) }
@@ -248,7 +256,10 @@ class MainActivity : AppCompatActivity() {
                                 state = st,
                                 onRefresh = ::refreshAllDashboardData,
                                 onScanQr = { startActivityWithNensTransition(Intent(this@MainActivity, QrScanActivity::class.java)) },
-                                onSwitchPc = ::switchActivePc,
+                                onOpenPcSheet = { showPcSheet = true },
+                                onOpenRouteSheet = { showRouteSheet = true },
+                                onSelectRecommendedRoute = ::selectConnectionRoute,
+                                onDismissRouteRecommendation = { uiState.update { it.copy(routeRecommendation = null) } },
                                 onPing = { pingNow(silent = false) },
                                 onOpenRemoteTab = { onTabSelected(1) },
                                 onMediaAction = { act -> sendRemote(act) },
@@ -261,20 +272,14 @@ class MainActivity : AppCompatActivity() {
                                 onScanDocument = {
                                     startActivityWithNensTransition(Intent(this@MainActivity, ContinuityCameraActivity::class.java).putExtra("scan_doc", true))
                                 },
-                                onOpenWebcam = { startActivityWithNensTransition(Intent(this@MainActivity, WirelessWebcamActivity::class.java)) },
                                 onOpenVoiceMemo = { startActivityWithNensTransition(Intent(this@MainActivity, VoiceMemoActivity::class.java)) },
-                                onQuickScreenshot = ::captureAndPreviewPcScreenshot,
                                 onSendFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
                                 onPushClipboard = ::pushClipboardNow,
-                                onOpenTrackpadActivity = { startActivityWithNensTransition(Intent(this@MainActivity, TrackpadActivity::class.java)) },
                                 onOpenTransfer = ::openTransferRecord,
                                 loadTransferThumb = ::loadTransferThumbSuspend,
                                 onCancelQueuedTransfer = { TransferQueueManager.cancel(it) },
                                 onRetryQueuedTransfer = { TransferQueueManager.retry(this@MainActivity, it) },
                                 onClearFinishedTransfers = { TransferQueueManager.clearFinished() },
-                                onSaveScreenshot = ::saveScreenshotToGallery,
-                                onShareScreenshot = ::shareScreenshotBitmap,
-                                onDismissScreenshot = { uiState.update { it.copy(screenshotPreview = null) } },
                             )
 
                             1 -> RemoteScreen(
@@ -318,8 +323,8 @@ class MainActivity : AppCompatActivity() {
                                 onPowerAction = { act -> sendRemote(act) },
                                 onScheduleShutdownTimer = ::schedulePcShutdownTimer,
                                 onCancelShutdownTimer = ::cancelPcShutdownTimer,
-                                onOpenNotes = { startActivityWithNensTransition(Intent(this@MainActivity, NotesActivity::class.java)) },
                                 onQuickScreenshot = ::captureAndPreviewPcScreenshot,
+                                onOpenWebcam = { startActivityWithNensTransition(Intent(this@MainActivity, WirelessWebcamActivity::class.java)) },
                             )
 
                             2 -> TrackpadScreen(
@@ -371,6 +376,16 @@ class MainActivity : AppCompatActivity() {
                                     HybridClient.strictEncryptionEnabled = on
                                     refreshStateFromPrefs()
                                 },
+                                onOpenRouteSheet = { showRouteSheet = true },
+                                onToggleMediaNotification = { on ->
+                                    Prefs.setMediaNotificationEnabled(this@MainActivity, on)
+                                    if (!on) {
+                                        MyNotchReceiverService.clearMediaNotification(this@MainActivity)
+                                    } else {
+                                        uiState.value.remoteStatus?.let { MyNotchReceiverService.syncMediaStatusFromUi(it) }
+                                    }
+                                    refreshStateFromPrefs()
+                                },
                                 onSwitchPc = ::switchActivePc,
                                 onRemovePc = ::removePairedPc,
                                 onRePairQr = { startActivityWithNensTransition(Intent(this@MainActivity, QrScanActivity::class.java)) },
@@ -420,6 +435,42 @@ class MainActivity : AppCompatActivity() {
                         onSelect = ::onTabSelected,
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
+
+                    if (showPcSheet && st.pairedPcs.isNotEmpty()) {
+                        ObsidianPcSelectorSheet(
+                            pairedPcs = st.pairedPcs,
+                            activePc = st.pairedPc,
+                            activeRouteLabel = st.routeLabel,
+                            isOnline = st.isOnline,
+                            onSelectPc = ::switchActivePc,
+                            onPairAnotherPc = {
+                                startActivityWithNensTransition(Intent(this@MainActivity, QrScanActivity::class.java))
+                            },
+                            onDismiss = { showPcSheet = false },
+                        )
+                    }
+
+                    if (showRouteSheet && st.pairedPc != null) {
+                        ObsidianRouteSwitcherSheet(
+                            pairedPc = st.pairedPc,
+                            selectedPref = st.preferredRoute,
+                            activeRouteLabel = st.routeLabel,
+                            isOnline = st.isOnline,
+                            routeProbing = st.routeProbing,
+                            recommendation = st.routeRecommendation,
+                            onSelectRoute = ::selectConnectionRoute,
+                            onDismiss = { showRouteSheet = false },
+                        )
+                    }
+
+                    st.screenshotPreview?.let { preview ->
+                        ScreenshotPreviewDialog(
+                            preview = preview,
+                            onSaveScreenshot = ::saveScreenshotToGallery,
+                            onShareScreenshot = ::shareScreenshotBitmap,
+                            onDismiss = { uiState.update { it.copy(screenshotPreview = null) } },
+                        )
+                    }
                 }
             }
         }
@@ -520,7 +571,9 @@ class MainActivity : AppCompatActivity() {
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         val batUnrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
         val strictEnc = Prefs.isStrictEncryptionEnabled(this)
+        val prefRoute = Prefs.getPreferredRoute(this)
         HybridClient.strictEncryptionEnabled = strictEnc
+        HybridClient.preferredRoute = prefRoute
 
         if (lastActivePcToken != cfg?.token) {
             lastActivePcToken = cfg?.token
@@ -561,6 +614,7 @@ class MainActivity : AppCompatActivity() {
                 phoneBatteryPct = NetworkHelper.batteryPercent(this),
                 usbPlugged = NetworkHelper.isUsbPlugged(this),
                 routeLabel = if (cfg == null) "Unpaired" else Prefs.getLastRouteStatus(this),
+                preferredRoute = prefRoute,
                 lastSeenText = Prefs.formatRelativeLastSeen(this),
                 encV2Active = HybridClient.lastResponseUsedV2,
                 isCellularOnly = NetworkHelper.isCellularOnly(this),
@@ -586,6 +640,7 @@ class MainActivity : AppCompatActivity() {
                     directTouch = Prefs.isDirectTouchMode(this),
                     streamSharp = Prefs.isStreamSharpMode(this),
                     streamPreferMjpeg = Prefs.isStreamPreferMjpeg(this),
+                    mediaNotificationEnabled = Prefs.isMediaNotificationEnabled(this),
                     appLanguage = Prefs.getAppLanguage(this),
                 ),
             )
@@ -615,12 +670,13 @@ class MainActivity : AppCompatActivity() {
                 route to ms
             }.onSuccess { (route, ms) ->
                 mainHandler.post {
-        refreshStateFromPrefs()
+                    refreshStateFromPrefs()
                     uiState.update {
                         it.copy(
                             isOnline = true,
                             isRefreshing = false,
                             routeLabel = "Connected · $route",
+                            routeRecommendation = null,
                             encV2Active = HybridClient.lastResponseUsedV2,
                         )
                     }
@@ -631,6 +687,7 @@ class MainActivity : AppCompatActivity() {
                     uiState.update { it.copy(isRefreshing = false) }
                     if (!silent) toast("Offline: ${err.message}")
                 }
+                probeRouteRecommendationIfManual(cfg)
             }
         }
     }
@@ -676,6 +733,7 @@ class MainActivity : AppCompatActivity() {
                             selectedSessionId = selId,
                             encV2Active = HybridClient.lastResponseUsedV2,
                             routeLabel = "Connected · ${finalSt.routeLabel}",
+                            routeRecommendation = null,
                             lastSeenText = Prefs.formatRelativeLastSeen(this),
                         )
                     }
@@ -725,6 +783,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                probeRouteRecommendationIfManual(cfg)
             }
         }
     }
@@ -1230,9 +1289,77 @@ class MainActivity : AppCompatActivity() {
     private fun switchActivePc(target: PairedPcConfig) {
         Prefs.setActivePc(this, target.token)
         Prefs.setLastRouteStatus(this, "Switching...")
+        uiState.update { it.copy(routeRecommendation = null) }
         refreshStateFromPrefs()
         refreshAllDashboardData()
         toast("Switched active PC to ${target.pcName}")
+    }
+
+    private fun selectConnectionRoute(pref: ConnectionRoutePref) {
+        Prefs.setPreferredRoute(this, pref)
+        HybridClient.preferredRoute = pref
+        HybridClient.clearRouteCache()
+        uiState.update {
+            it.copy(
+                preferredRoute = pref,
+                routeRecommendation = null,
+                routeProbing = true,
+                routeLabel = if (pref == ConnectionRoutePref.AUTO) "Checking..." else "${pref.displayLabel}...",
+            )
+        }
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            uiState.update { it.copy(routeProbing = false) }
+            return
+        }
+        ioExec.execute {
+            runCatching {
+                HybridClient.fetchPcRemoteStatus(this, cfg)
+            }.onSuccess { st ->
+                MyNotchReceiverService.syncMediaStatusFromUi(st)
+                mainHandler.post {
+                    uiState.update {
+                        it.copy(
+                            isOnline = true,
+                            routeProbing = false,
+                            routeRecommendation = null,
+                            remoteStatus = st,
+                            routeLabel = "Connected · ${st.routeLabel}",
+                            encV2Active = HybridClient.lastResponseUsedV2,
+                        )
+                    }
+                    toast("Connected via ${st.routeLabel} ✓")
+                }
+            }.onFailure {
+                val probes = if (pref != ConnectionRoutePref.AUTO) {
+                    HybridClient.probeConfiguredRoutes(cfg, this, exclude = pref)
+                } else {
+                    emptyList()
+                }
+                val rec = RouteRecommendationEngine.buildRecommendation(pref, probes)
+                mainHandler.post {
+                    uiState.update {
+                        it.copy(
+                            isOnline = false,
+                            routeProbing = false,
+                            routeRecommendation = rec,
+                            routeLabel = if (pref == ConnectionRoutePref.AUTO) "Offline" else "${pref.displayLabel} (Offline)",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeRouteRecommendationIfManual(cfg: PairedPcConfig) {
+        val pref = Prefs.getPreferredRoute(this)
+        if (pref == ConnectionRoutePref.AUTO) return
+        val probes = HybridClient.probeConfiguredRoutes(cfg, this, exclude = pref)
+        val rec = RouteRecommendationEngine.buildRecommendation(pref, probes)
+        mainHandler.post {
+            if (Prefs.getPreferredRoute(this) == pref && !uiState.value.isOnline) {
+                uiState.update { it.copy(routeRecommendation = rec) }
+            }
+        }
     }
 
     private fun removePairedPc(target: PairedPcConfig) {

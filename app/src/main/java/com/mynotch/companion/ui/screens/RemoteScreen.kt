@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -42,9 +43,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
@@ -60,8 +62,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -101,9 +102,11 @@ import androidx.compose.ui.window.Dialog
 import com.mynotch.companion.AppAudioSessionItem
 import com.mynotch.companion.R
 import com.mynotch.companion.SystemStatsSnapshot
+import com.mynotch.companion.ui.components.NensBentoButton
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensConfirmSheet
+import com.mynotch.companion.ui.components.NensControlCenterSlider
 import com.mynotch.companion.ui.components.NensIconButton
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.OdometerText
@@ -149,8 +152,8 @@ fun RemoteScreen(
     onPowerAction: (String) -> Unit,
     onScheduleShutdownTimer: (Int) -> Unit,
     onCancelShutdownTimer: () -> Unit,
-    onOpenNotes: () -> Unit,
     onQuickScreenshot: () -> Unit,
+    onOpenWebcam: () -> Unit,
 ) {
     val cfg = state.pairedPc
     val st = state.remoteStatus
@@ -211,7 +214,8 @@ fun RemoteScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding(),
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -278,6 +282,7 @@ fun RemoteScreen(
 
                         NensCard(
                             containerColor = NensColors.CardSurface,
+                            cornerRadius = 26.dp,
                             borderColor = ambientColor.copy(alpha = 0.24f),
                             contentPadding = PaddingValues(0.dp),
                         ) {
@@ -286,7 +291,11 @@ fun RemoteScreen(
                                     .fillMaxWidth()
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(ambientColor.copy(alpha = 0.26f), Color.Transparent)
+                                            listOf(
+                                                ambientColor.copy(alpha = 0.28f),
+                                                NensColors.CardSurface.copy(alpha = 0.94f),
+                                                NensColors.CardSurface,
+                                            )
                                         )
                                     )
                                     .padding(16.dp),
@@ -385,24 +394,29 @@ fun RemoteScreen(
                                         )
                                     }
 
-                                    Spacer(Modifier.height(10.dp))
-                                    NensPillChip(
-                                        label = if (state.pcAudioStreaming) {
-                                            stringResource(R.string.remote_listen_pc_on)
-                                        } else {
-                                            stringResource(R.string.remote_listen_pc_off)
-                                        },
-                                        selected = state.pcAudioStreaming,
-                                        accent = NensColors.AccentEmerald,
+                                    Spacer(Modifier.height(12.dp))
+                                    Box(
                                         modifier = Modifier.fillMaxWidth(),
-                                        onClick = onTogglePcAudioStream,
-                                    )
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        NensPillChip(
+                                            label = if (state.pcAudioStreaming) {
+                                                stringResource(R.string.remote_listen_pc_on)
+                                            } else {
+                                                stringResource(R.string.remote_listen_pc_off)
+                                            },
+                                            selected = state.pcAudioStreaming,
+                                            accent = NensColors.AccentEmerald,
+                                            modifier = Modifier.wrapContentWidth(),
+                                            onClick = onTogglePcAudioStream,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // System Volume & Screen Brightness Card
+                    // iOS Control-Center Pill Sliders (Volume & Brightness)
                     item {
                         var volLive by remember(st?.volumePct) {
                             mutableIntStateOf(st?.volumePct ?: 50)
@@ -411,79 +425,34 @@ fun RemoteScreen(
                         var brLive by remember(brFromServer) {
                             mutableIntStateOf(brFromServer ?: 80)
                         }
+                        val isMuted = st?.muted == true
 
-                        NensCard {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = if (st?.muted == true) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                                        contentDescription = null,
-                                        tint = if (st?.muted == true) NensColors.AccentRose else NensColors.AccentCyan,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = if (st?.muted == true) "System Volume · Muted" else "System Volume · ",
-                                        color = NensColors.TextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    if (st?.muted != true) {
-                                        OdometerText(
-                                            text = "$volLive%",
-                                            color = NensColors.AccentCyan,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                }
-                                NensPillChip(
-                                    label = if (st?.muted == true) stringResource(R.string.remote_muted) else stringResource(R.string.remote_mute),
-                                    selected = st?.muted == true,
-                                    accent = NensColors.AccentRose,
-                                    onClick = onToggleMute,
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            NensCapsuleSlider(
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            NensControlCenterSlider(
                                 value = volLive,
+                                label = "Volume",
+                                icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                                 enabled = cfg != null,
-                                accentColor = if (st?.muted == true) NensColors.AccentRose else NensColors.AccentCyan,
+                                muted = isMuted,
+                                accentColor = NensColors.AccentCyan,
                                 onDragStateChanged = onVolumeDragState,
                                 onValueChangeLive = { volLive = it },
                                 onValueCommit = onVolumeCommit,
+                                trailingContent = {
+                                    NensPillChip(
+                                        label = if (isMuted) stringResource(R.string.remote_muted) else stringResource(R.string.remote_mute),
+                                        selected = isMuted,
+                                        accent = NensColors.AccentRose,
+                                        onClick = onToggleMute,
+                                    )
+                                },
                             )
 
                             if (brFromServer != null) {
-                                Spacer(Modifier.height(12.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.BrightnessHigh,
-                                        contentDescription = null,
-                                        tint = NensColors.AccentAmber,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "Screen Brightness · ",
-                                        color = NensColors.TextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    OdometerText(
-                                        text = "$brLive%",
-                                        color = NensColors.AccentAmber,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                NensCapsuleSlider(
+                                NensControlCenterSlider(
                                     value = brLive,
+                                    label = "Brightness",
+                                    icon = Icons.Rounded.BrightnessHigh,
                                     enabled = cfg != null,
                                     accentColor = NensColors.AccentAmber,
                                     onDragStateChanged = onBrightnessDragState,
@@ -569,103 +538,61 @@ fun RemoteScreen(
                         }
                     }
 
-                    // Action Row -> Per-App Volume Mixer Sheet & PC Power Controls Sheet
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            NensCard(
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(14.dp),
-                                onClick = {
-                                    onSyncAppVolumes()
-                                    showMixerSheet = true
-                                },
+                    // Clean 2x2 Remote Controls Grid (Zero Duplicates)
+                    item(key = "remote_controls_grid") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = null,
-                                    tint = NensColors.AccentCyan,
-                                    modifier = Modifier.size(20.dp),
+                                NensBentoButton(
+                                    title = "App Mixer",
+                                    subtitle = "${state.appVolumes.size} WASAPI app(s)",
+                                    icon = Icons.Rounded.Tune,
+                                    accent = NensColors.AccentCyan,
+                                    enabled = cfg != null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onSyncAppVolumes()
+                                        showMixerSheet = true
+                                    },
                                 )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = "App Mixer",
-                                    color = NensColors.TextPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "${state.appVolumes.size} WASAPI app(s)",
-                                    style = TabularStyle,
-                                    color = NensColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            NensCard(
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(14.dp),
-                                onClick = { showPowerSheet = true },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PowerSettingsNew,
-                                    contentDescription = null,
-                                    tint = NensColors.AccentRose,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = "PC Power",
-                                    color = NensColors.TextPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = if (shutdownRemainingSecs > 0L) {
-                                        "Shutdown in ${formatCountdown(shutdownRemainingSecs)}"
+                                NensBentoButton(
+                                    title = "PC Power",
+                                    subtitle = if (shutdownRemainingSecs > 0L) {
+                                        "Shutdown ${formatCountdown(shutdownRemainingSecs)}"
                                     } else {
                                         "Lock, Sleep, Timer"
                                     },
-                                    style = TabularStyle,
-                                    color = if (shutdownRemainingSecs > 0L) NensColors.AccentRose else NensColors.TextSecondary,
-                                    fontSize = 12.sp,
+                                    icon = Icons.Rounded.PowerSettingsNew,
+                                    accent = NensColors.AccentRose,
+                                    enabled = cfg != null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { showPowerSheet = true },
                                 )
                             }
-                        }
-                    }
-
-                    // Quick Notes & Checklist Remote Entry
-                    item(key = "remote_notes_entry") {
-                        NensCard(
-                            borderColor = Color.Transparent,
-                            contentPadding = PaddingValues(14.dp),
-                            onClick = onOpenNotes,
-                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.EditNote,
-                                    contentDescription = null,
-                                    tint = NensColors.AccentAmber,
-                                    modifier = Modifier.size(22.dp),
+                                NensBentoButton(
+                                    title = "Screenshot PC",
+                                    subtitle = "Full-res screen grab",
+                                    icon = Icons.Rounded.ScreenshotMonitor,
+                                    accent = NensColors.AccentEmerald,
+                                    enabled = cfg != null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onQuickScreenshot,
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.action_notes),
-                                        color = NensColors.TextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "Two-way synced scratchpad & checklist",
-                                        color = NensColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                    )
-                                }
+                                NensBentoButton(
+                                    title = stringResource(R.string.action_webcam),
+                                    subtitle = stringResource(R.string.action_webcam_sub),
+                                    icon = Icons.Rounded.Videocam,
+                                    accent = NensColors.AccentViolet,
+                                    enabled = cfg != null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onOpenWebcam,
+                                )
                             }
                         }
                     }
@@ -759,7 +686,7 @@ fun RemoteScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "PC Power & Screen",
+                    text = "PC Power",
                     color = NensColors.TextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -852,41 +779,6 @@ fun RemoteScreen(
                                     fontSize = 12.sp,
                                 )
                             }
-                        }
-                    }
-                }
-                NensCard(
-                    containerColor = NensColors.CardSurfaceHi,
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(14.dp),
-                    onClick = {
-                        showPowerSheet = false
-                        onQuickScreenshot()
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ScreenshotMonitor,
-                            contentDescription = "Screenshot PC",
-                            tint = NensColors.AccentEmerald,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Screenshot PC (Full Resolution)",
-                                color = NensColors.TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Capture live Windows screen to Save or Share",
-                                color = NensColors.TextSecondary,
-                                fontSize = 12.sp,
-                            )
                         }
                     }
                 }
@@ -1155,47 +1047,61 @@ private fun SystemMonitorCard(stats: SystemStatsSnapshot?) {
                 )
             }
 
-            Row(
+            val ramDetail = if (stats != null && stats.ramTotalGb > 0f) {
+                String.format(Locale.US, "RAM %.1f / %.1f GB", stats.ramUsedGb, stats.ramTotalGb)
+            } else {
+                "RAM —"
+            }
+            val cpuTempStr = stats?.cpuTempC?.let { "${it.roundToInt()}°C" } ?: "—"
+            val gpuTempStr = stats?.gpuTempC?.let { "${it.roundToInt()}°C" } ?: "—"
+
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val ramDetail = if (stats != null && stats.ramTotalGb > 0f) {
-                    String.format(Locale.US, "RAM %.1f / %.1f GB", stats.ramUsedGb, stats.ramTotalGb)
-                } else {
-                    "RAM —"
-                }
-                val cpuTempStr = stats?.cpuTempC?.let { "${it.roundToInt()}°C" } ?: "—"
-                val gpuTempStr = stats?.gpuTempC?.let { "${it.roundToInt()}°C" } ?: "—"
                 Text(
                     text = ramDetail,
                     style = TabularStyle,
                     color = NensColors.TextSecondary,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
+                    maxLines = 1,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "CPU ",
+                            color = NensColors.TextMuted,
+                            fontSize = 12.sp,
+                        )
+                        OdometerText(
+                            text = cpuTempStr,
+                            color = NensColors.AccentCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     Text(
-                        text = "CPU ",
-                        color = NensColors.TextSecondary,
-                        fontSize = 11.5.sp,
+                        text = "·",
+                        color = NensColors.TextMuted,
+                        fontSize = 12.sp,
                     )
-                    OdometerText(
-                        text = cpuTempStr,
-                        color = NensColors.TextSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = " · GPU ",
-                        color = NensColors.TextSecondary,
-                        fontSize = 11.5.sp,
-                    )
-                    OdometerText(
-                        text = gpuTempStr,
-                        color = NensColors.TextSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "GPU ",
+                            color = NensColors.TextMuted,
+                            fontSize = 12.sp,
+                        )
+                        OdometerText(
+                            text = gpuTempStr,
+                            color = NensColors.AccentViolet,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }

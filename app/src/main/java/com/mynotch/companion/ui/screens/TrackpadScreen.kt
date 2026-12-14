@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +54,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,6 +76,7 @@ import com.mynotch.companion.HybridClient
 import com.mynotch.companion.NetworkHelper
 import com.mynotch.companion.Prefs
 import com.mynotch.companion.R
+import com.mynotch.companion.StreamBandwidthMeter
 import com.mynotch.companion.ui.components.NensCapsuleSlider
 import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
@@ -120,6 +124,8 @@ fun TrackpadScreen(
     var hudRouteTag by remember { mutableStateOf(HybridClient.shortRouteTag(HybridClient.lastConnectedRoute)) }
     var hudCodecLabel by remember { mutableStateOf(if (preferMjpeg) "MJPEG" else "H.264") }
     var hudFps by remember { mutableIntStateOf(if (sharpQuality) 30 else 60) }
+    var hudRateBps by remember { mutableDoubleStateOf(0.0) }
+    var hudTotalBytes by remember { mutableLongStateOf(0L) }
     var videoW by remember { mutableIntStateOf(0) }
     var videoH by remember { mutableIntStateOf(0) }
 
@@ -166,6 +172,8 @@ fun TrackpadScreen(
         streamStop.set(true)
         HybridClient.stopActiveScreenStream()
         runCatching { streamSockRef.getAndSet(null)?.close() }
+        hudRateBps = 0.0
+        hudTotalBytes = 0L
     }
 
     fun startStream() {
@@ -175,6 +183,8 @@ fun TrackpadScreen(
         streamStop.set(false)
         usingH264 = !preferMjpeg
         hudCodecLabel = if (preferMjpeg) "MJPEG" else "H.264"
+        hudRateBps = 0.0
+        hudTotalBytes = 0L
         syncSurfaceViews(active = true, h264 = usingH264)
         hintTvRef.value?.let {
             it.text = "Connecting live PC screen..."
@@ -225,6 +235,14 @@ fun TrackpadScreen(
                         }
                     }
                 },
+                onBandwidth = { bps, total ->
+                    handler.post {
+                        if (streamGen.get() == myGen && !streamStop.get()) {
+                            hudRateBps = bps
+                            hudTotalBytes = total
+                        }
+                    }
+                },
                 onError = { err ->
                     handler.post {
                         if (streamGen.get() == myGen && !streamStop.get()) {
@@ -262,6 +280,7 @@ fun TrackpadScreen(
             .fillMaxSize()
             .background(NensColors.OledBlack)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -284,19 +303,29 @@ fun TrackpadScreen(
                     letterSpacing = (-0.7).sp,
                 )
                 if (screenOn) {
+                    val bwSuffix = StreamBandwidthMeter.formatHudSuffix(hudRateBps, hudTotalBytes)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "$hudRouteTag · $hudCodecLabel · ",
                             color = NensColors.AccentEmerald,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                         )
                         OdometerText(
                             text = "$hudFps FPS",
                             color = NensColors.AccentEmerald,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = " · $bwSuffix",
+                            style = TabularStyle,
+                            color = NensColors.AccentCyan,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else {

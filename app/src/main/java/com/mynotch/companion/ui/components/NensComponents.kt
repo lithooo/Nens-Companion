@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -332,6 +333,194 @@ fun NensCapsuleSlider(
     }
 }
 
+/**
+ * 2026 iOS Control-Center style thick pill slider (`48.dp`) with luminous OLED fill,
+ * inline icon + label, rolling OdometerText percentage, haptic detents, and optional trailing control.
+ */
+@Composable
+fun NensControlCenterSlider(
+    value: Int,
+    label: String,
+    icon: ImageVector,
+    onValueChangeLive: (Int) -> Unit,
+    onValueCommit: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    muted: Boolean = false,
+    accentColor: Color = NensColors.AccentCyan,
+    onDragStateChanged: (Boolean) -> Unit = {},
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
+    val haptic = LocalHapticFeedback.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var isDragging by remember { mutableStateOf(false) }
+    var localValue by remember { mutableIntStateOf(value.coerceIn(0, 100)) }
+    val shownValue = if (isDragging) localValue else value.coerceIn(0, 100)
+    val effectiveAccent = if (muted) NensColors.AccentRose else accentColor
+
+    val animatedFill by animateFloatAsState(
+        targetValue = (if (muted) 0f else shownValue / 100f).coerceIn(0f, 1f),
+        animationSpec = if (isDragging) tween(durationMillis = 16) else MotionSpecs.SpatialSpring,
+        label = "ccSliderFill",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isDragging) 0.985f else 1f,
+        animationSpec = MotionSpecs.PressSpring,
+        label = "ccSliderScale",
+    )
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            },
+        shape = RoundedCornerShape(18.dp),
+        color = NensColors.CardSurfaceHi,
+        border = BorderStroke(
+            width = 0.5.dp,
+            color = if (isDragging) effectiveAccent.copy(alpha = 0.45f) else NensColors.HairlineRim,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(18.dp))
+                .pointerInput(enabled, isRtl) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        down.consume()
+                        val widthF = size.width.toFloat().coerceAtLeast(1f)
+                        fun toPct(px: Float): Int {
+                            val raw = (px / widthF).coerceIn(0f, 1f)
+                            val frac = if (isRtl) 1f - raw else raw
+                            return (frac * 100f).roundToInt()
+                        }
+
+                        isDragging = true
+                        onDragStateChanged(true)
+                        var lastDetent = -1
+                        var cur = toPct(down.position.x)
+                        localValue = cur
+                        onValueChangeLive(cur)
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) {
+                                break
+                            }
+                            if (change.positionChange() != Offset.Zero) {
+                                change.consume()
+                            }
+                            val next = toPct(change.position.x)
+                            if (next != cur) {
+                                cur = next
+                                localValue = cur
+                                onValueChangeLive(cur)
+                                val detent = when (cur) {
+                                    0, 25, 50, 75, 100 -> cur
+                                    else -> -1
+                                }
+                                if (detent >= 0 && detent != lastDetent) {
+                                    lastDetent = detent
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        }
+
+                        isDragging = false
+                        onDragStateChanged(false)
+                        onValueCommit(cur)
+                    }
+                },
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds(),
+            ) {
+                val fillW = (size.width * animatedFill).coerceIn(0f, size.width)
+                if (fillW > 1f) {
+                    val leftX = if (isRtl) size.width - fillW else 0f
+                    val brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            effectiveAccent.copy(alpha = if (enabled) 0.22f else 0.10f),
+                            effectiveAccent.copy(alpha = if (enabled) 0.42f else 0.16f),
+                        ),
+                        startX = leftX,
+                        endX = leftX + fillW,
+                    )
+                    drawRect(
+                        brush = brush,
+                        topLeft = Offset(leftX, 0f),
+                        size = Size(fillW, size.height),
+                    )
+                    val edgeX = if (isRtl) leftX else (leftX + fillW - 2f).coerceAtLeast(0f)
+                    drawRect(
+                        color = effectiveAccent.copy(alpha = if (enabled) 0.72f else 0.25f),
+                        topLeft = Offset(edgeX, 0f),
+                        size = Size(2.5f, size.height),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = if (enabled) effectiveAccent else NensColors.TextMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Text(
+                        text = label,
+                        color = if (enabled) NensColors.TextPrimary else NensColors.TextMuted,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (muted) {
+                        Text(
+                            text = "Muted",
+                            color = NensColors.AccentRose,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        OdometerText(
+                            text = "$shownValue%",
+                            color = if (enabled) NensColors.TextPrimary else NensColors.TextMuted,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    trailingContent?.invoke()
+                }
+            }
+        }
+    }
+}
+
 @Immutable
 data class NensNavItem(
     val label: String,
@@ -361,8 +550,8 @@ fun NensSpringBottomBar(
                 .fillMaxWidth()
                 .height(62.dp),
             shape = RoundedCornerShape(31.dp),
-            color = NensColors.CardElevated.copy(alpha = 0.96f),
-            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
+            color = NensColors.CardElevated,
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.09f)),
             shadowElevation = 18.dp,
         ) {
             BoxWithConstraints(
