@@ -2169,15 +2169,59 @@ object HybridClient {
         }
     }
 
+    private fun pingSingleTunnelMs(cfg: PairedPcConfig, tunnelHost: String): Long? {
+        if (tunnelHost.isBlank()) return null
+        val t0 = SystemClock.elapsedRealtime()
+        var s: Socket? = null
+        return try {
+            s = openTlsSocket(tunnelHost, 443, 1_500).apply {
+                soTimeout = 1_500
+            }
+            val ts = CryptoHelper.currentUnixSecs()
+            val nonce = CryptoHelper.generateNonce12()
+            val hdr = buildString {
+                append("GET /ping HTTP/1.1\r\n")
+                append("Host: $tunnelHost\r\n")
+                append("Authorization: Bearer ${cfg.token}\r\n")
+                append("Content-Length: 0\r\n")
+                append("X-Nens-Enc: aes256gcm-v2\r\n")
+                append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                append("X-Nens-Ts: $ts\r\n")
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.UTF_8)
+            val os = s.getOutputStream()
+            os.write(hdr)
+            os.flush()
+            val inp = s.getInputStream().buffered(4096)
+            val respHdr = readHeaderBlock(inp) ?: return null
+            val status = parseHttpStatusCode(respHdr)
+            if (status in 200..299) {
+                (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+            } else {
+                NensLog.w("Benchmark", "Cloudflare returned HTTP $status")
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { s?.close() }
+        }
+    }
+
     fun benchmarkAllRoutes(ctx: Context, cfg: PairedPcConfig): RouteBenchmarkResult {
         val usbRef = AtomicReference<Long?>(null)
         val wifiRef = AtomicReference<Long?>(null)
         val tsRef = AtomicReference<Long?>(null)
+        val cfRef = AtomicReference<Long?>(null)
         val cellularOnly = NetworkHelper.isCellularOnly(ctx)
+        val usbPlugged = NetworkHelper.isUsbPlugged(ctx)
+        val tunnelHost = extractTunnelHost(cfg.pcTunnelUrl)
 
-        val latch = java.util.concurrent.CountDownLatch(3)
+        val latch = java.util.concurrent.CountDownLatch(4)
         Thread({
-            usbRef.set(pingSingleHostMs(cfg, "127.0.0.1", cfg.pcPort, "USB ADB"))
+            if (usbPlugged) {
+                usbRef.set(pingSingleHostMs(cfg, "127.0.0.1", cfg.pcPort, "USB ADB"))
+            }
             latch.countDown()
         }, "NensBenchUsb").start()
         Thread({
@@ -2192,22 +2236,31 @@ object HybridClient {
             }
             latch.countDown()
         }, "NensBenchTs").start()
+        Thread({
+            if (tunnelHost != null) {
+                cfRef.set(pingSingleTunnelMs(cfg, tunnelHost))
+            }
+            latch.countDown()
+        }, "NensBenchCf").start()
 
-        runCatching { latch.await(1_600L, java.util.concurrent.TimeUnit.MILLISECONDS) }
-        val usbMs = usbRef.get()
+        runCatching { latch.await(2_200L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        val usbMs = if (usbPlugged) usbRef.get() else null
         val wifiMs = wifiRef.get()
         val tsMs = tsRef.get()
+        val cfMs = cfRef.get()
 
         val candidates = listOfNotNull(
             usbMs?.let { Triple("USB ADB", ConnectionRoutePref.LOCAL_WIFI, it) },
             wifiMs?.let { Triple("Local Wi-Fi", ConnectionRoutePref.LOCAL_WIFI, it) },
             tsMs?.let { Triple("Tailscale", ConnectionRoutePref.TAILSCALE, it) },
+            cfMs?.let { Triple("Cloudflare", ConnectionRoutePref.CLOUDFLARE, it) },
         )
         val fastest = candidates.minByOrNull { it.third }
         return RouteBenchmarkResult(
             usbMs = usbMs,
             wifiMs = wifiMs,
             tailscaleMs = tsMs,
+            cloudflareMs = cfMs,
             fastestRoute = fastest?.second,
             fastestLabel = fastest?.first,
             timestampMs = System.currentTimeMillis(),

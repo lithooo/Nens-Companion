@@ -96,7 +96,7 @@ class ShareSendActivity : AppCompatActivity() {
                             nm.notify(
                                 notifId,
                                 NotificationCompat.Builder(this, "mynotch_transfers")
-                                    .setSmallIcon(android.R.drawable.stat_sys_upload)
+                                    .setSmallIcon(R.drawable.ic_stat_nens)
                                     .setContentTitle("Sending to ${cfg.pcName} ($route)")
                                     .setContentText("File ${idx + 1}/${uris.size} · $pct%")
                                     .setProgress(100, pct, false)
@@ -109,7 +109,7 @@ class ShareSendActivity : AppCompatActivity() {
                     nm.notify(
                         notifId,
                         NotificationCompat.Builder(this, "mynotch_transfers")
-                            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                            .setSmallIcon(R.drawable.ic_stat_nens)
                             .setContentTitle("Sent ${uris.size} item(s) to ${cfg.pcName} ✓")
                             .setContentText("Delivered cleanly via $lastRoute")
                             .setAutoCancel(true)

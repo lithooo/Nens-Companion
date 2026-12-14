@@ -360,7 +360,7 @@ fun ObsidianRouteSwitcherSheet(
                 }
             }
 
-            // 1-Tap 3-Route Latency Benchmark Card
+            // 1-Tap 4-Route Latency Benchmark Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -378,14 +378,14 @@ fun ObsidianRouteSwitcherSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "3-Route Latency Benchmark",
+                                text = "4-Route Latency Benchmark",
                                 color = NensColors.TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = benchmarkResult?.fastestLabel?.let { "Fastest: $it" }
-                                    ?: "Ping USB ADB, Local Wi-Fi & Tailscale in parallel",
+                                    ?: "Ping USB ADB, Wi-Fi, Tailscale & Cloudflare in parallel",
                                 color = if (benchmarkResult?.fastestLabel != null) NensColors.AccentEmerald else NensColors.TextSecondary,
                                 fontSize = 11.sp,
                             )
@@ -421,31 +421,49 @@ fun ObsidianRouteSwitcherSheet(
                     }
 
                     if (benchmarkResult != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            BenchmarkLatencyBadge(
-                                label = "USB ADB",
-                                icon = Icons.Rounded.Usb,
-                                ms = benchmarkResult.usbMs,
-                                isFastest = benchmarkResult.fastestLabel == "USB ADB",
-                                modifier = Modifier.weight(1f),
-                            )
-                            BenchmarkLatencyBadge(
-                                label = "Wi-Fi",
-                                icon = Icons.Rounded.Wifi,
-                                ms = benchmarkResult.wifiMs,
-                                isFastest = benchmarkResult.fastestLabel == "Local Wi-Fi",
-                                modifier = Modifier.weight(1f),
-                            )
-                            BenchmarkLatencyBadge(
-                                label = "Tailscale",
-                                icon = Icons.Rounded.Hub,
-                                ms = benchmarkResult.tailscaleMs,
-                                isFastest = benchmarkResult.fastestLabel == "Tailscale",
-                                modifier = Modifier.weight(1f),
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                BenchmarkLatencyBadge(
+                                    label = "USB ADB",
+                                    icon = Icons.Rounded.Usb,
+                                    ms = benchmarkResult.usbMs,
+                                    isFastest = benchmarkResult.fastestLabel == "USB ADB",
+                                    nullText = "Disconnected",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                BenchmarkLatencyBadge(
+                                    label = "Wi-Fi",
+                                    icon = Icons.Rounded.Wifi,
+                                    ms = benchmarkResult.wifiMs,
+                                    isFastest = benchmarkResult.fastestLabel == "Local Wi-Fi",
+                                    nullText = "Offline",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                BenchmarkLatencyBadge(
+                                    label = "Tailscale",
+                                    icon = Icons.Rounded.Hub,
+                                    ms = benchmarkResult.tailscaleMs,
+                                    isFastest = benchmarkResult.fastestLabel == "Tailscale",
+                                    nullText = "Offline",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                BenchmarkLatencyBadge(
+                                    label = "Cloudflare",
+                                    icon = Icons.Rounded.Cloud,
+                                    ms = benchmarkResult.cloudflareMs,
+                                    isFastest = benchmarkResult.fastestLabel == "Cloudflare",
+                                    nullText = "Offline",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
@@ -555,6 +573,7 @@ fun ObsidianRouteSwitcherSheet(
                         val rowBenchMs = when (row.pref) {
                             ConnectionRoutePref.LOCAL_WIFI -> benchmarkResult?.wifiMs
                             ConnectionRoutePref.TAILSCALE -> benchmarkResult?.tailscaleMs
+                            ConnectionRoutePref.CLOUDFLARE -> benchmarkResult?.cloudflareMs
                             else -> null
                         }
                         val isFastestRow = benchmarkResult?.fastestRoute == row.pref && row.pref != ConnectionRoutePref.AUTO
@@ -607,6 +626,7 @@ private fun BenchmarkLatencyBadge(
     icon: ImageVector,
     ms: Long?,
     isFastest: Boolean,
+    nullText: String = "Offline",
     modifier: Modifier = Modifier,
 ) {
     val accent = when {
@@ -628,11 +648,13 @@ private fun BenchmarkLatencyBadge(
             Icon(imageVector = icon, contentDescription = label, tint = accent, modifier = Modifier.size(14.dp))
             Text(text = label, color = NensColors.TextSecondary, fontSize = 10.sp, maxLines = 1)
             Text(
-                text = ms?.let { "${it}ms" } ?: "N/A",
+                text = ms?.let { "${it}ms" } ?: nullText,
                 style = TabularStyle,
                 color = accent,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

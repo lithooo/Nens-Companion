@@ -614,7 +614,7 @@ class MyNotchReceiverService : Service() {
         }
 
         val nb = Notification.Builder(this, CH_MEDIA)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle(title)
             .setContentText("$artist · ${st.pcName}")
             .setContentIntent(openPi)
@@ -711,7 +711,7 @@ class MyNotchReceiverService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CH_SERVICE)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle("Nens Companion Ready")
             .setContentText(sub)
             .setContentIntent(pi)
@@ -1404,7 +1404,7 @@ class MyNotchReceiverService : Service() {
     private fun postProgressNotif(id: Int, name: String, pct: Int, route: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val n = NotificationCompat.Builder(this, CH_TRANSFER)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle("Receiving from PC ($route)")
             .setContentText("$name · $pct%")
             .setProgress(100, pct, false)
@@ -1429,7 +1429,7 @@ class MyNotchReceiverService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = NotificationCompat.Builder(this, CH_PC_EVENTS)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle(title)
             .setContentText(sub.ifBlank { "Completed on PC" })
             .setContentIntent(pi)
@@ -1468,7 +1468,7 @@ class MyNotchReceiverService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = NotificationCompat.Builder(this, CH_FOCUS)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle("$label · $clock ($stateWord)")
             .setContentText(if (focus.deepFocus) "Deep Focus DND Active" else "Synced with Nens PC")
             .setContentIntent(openPi)
@@ -1498,7 +1498,7 @@ class MyNotchReceiverService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = NotificationCompat.Builder(this, CH_TRANSFER)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle("Received from PC: ${saved.fileName}")
             .setContentText("${NetworkHelper.formatBytes(saved.bytesWritten)} · Saved to Downloads/MyNotch ($route)")
             .setContentIntent(openPi)
@@ -1518,7 +1518,7 @@ class MyNotchReceiverService : Service() {
     ) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val b = NotificationCompat.Builder(this, CH_TRANSFER)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_nens)
             .setContentTitle(title)
             .setContentText(sub)
             .setAutoCancel(true)

@@ -29,6 +29,7 @@ data class RouteBenchmarkResult(
     val usbMs: Long? = null,
     val wifiMs: Long? = null,
     val tailscaleMs: Long? = null,
+    val cloudflareMs: Long? = null,
     val fastestRoute: ConnectionRoutePref? = null,
     val fastestLabel: String? = null,
     val timestampMs: Long = 0L,

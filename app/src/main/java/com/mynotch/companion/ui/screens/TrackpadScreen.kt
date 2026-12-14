@@ -21,7 +21,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,13 +41,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -95,11 +99,14 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun TrackpadScreen(
     state: NensUiState,
     isActiveTab: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit,
     tpExec: ExecutorService,
     ensureSocket: () -> HybridClient.TrackpadSocketClient?,
     onRefreshMonitors: () -> Unit,
@@ -108,7 +115,6 @@ fun TrackpadScreen(
     onSelectBitratePreset: (StreamBitratePreset) -> Unit = {},
     onToggleDirectTouch: (Boolean) -> Unit,
     onSensitivityChange: (Float) -> Unit,
-    onOpenFullscreen: (startScreen: Boolean, monitorIdx: Int) -> Unit,
 ) {
     val ctx = LocalContext.current
     val activity = ctx as? AppCompatActivity
@@ -122,6 +128,7 @@ fun TrackpadScreen(
     var bitratePreset by remember(state.settings.streamBitratePreset) { mutableStateOf(state.settings.streamBitratePreset) }
     var sensFloat by remember(state.settings.trackpadSensitivity) { mutableFloatStateOf(state.settings.trackpadSensitivity) }
     var kbController by remember { mutableStateOf<NetworkHelper.RemoteKeyboardController?>(null) }
+    var showStreamSheet by remember { mutableStateOf(false) }
 
     var usingH264 by remember { mutableStateOf(!preferMjpeg) }
     var hudRouteTag by remember { mutableStateOf(HybridClient.shortRouteTag(HybridClient.lastConnectedRoute)) }
@@ -280,15 +287,26 @@ fun TrackpadScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
+    val rootModifier = if (isExpanded) {
+        Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)
+    } else {
+        Modifier
             .fillMaxSize()
             .background(NensColors.OledBlack)
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp)
+    }
+
+    Column(
+        modifier = rootModifier,
+        verticalArrangement = Arrangement.spacedBy(if (isExpanded) 10.dp else 12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -303,7 +321,7 @@ fun TrackpadScreen(
                 Text(
                     text = stringResource(R.string.trackpad_title),
                     color = NensColors.TextPrimary,
-                    fontSize = 28.sp,
+                    fontSize = if (isExpanded) 22.sp else 28.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.7).sp,
                 )
@@ -345,27 +363,28 @@ fun TrackpadScreen(
             }
             val fullInteraction = remember { MutableInteractionSource() }
             Button(
-                onClick = {
-                    val wasOn = screenOn
-                    screenOn = false
-                    stopStream()
-                    ensureSocket()?.cancelPendingAndClose()
-                    onOpenFullscreen(wasOn, monitorIdx)
-                },
+                onClick = onToggleExpanded,
                 interactionSource = fullInteraction,
                 modifier = Modifier.nensTactilePress(fullInteraction, pressedScale = 0.94f),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(0.5.dp, NensColors.AccentCyan.copy(alpha = 0.28f)),
+                border = BorderStroke(
+                    0.5.dp,
+                    if (isExpanded) NensColors.AccentEmerald.copy(alpha = 0.35f) else NensColors.AccentCyan.copy(alpha = 0.28f),
+                ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = NensColors.AccentCyan.copy(alpha = 0.14f),
-                    contentColor = NensColors.AccentCyan,
+                    containerColor = if (isExpanded) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.AccentCyan.copy(alpha = 0.14f),
+                    contentColor = if (isExpanded) NensColors.AccentEmerald else NensColors.AccentCyan,
                 ),
             ) {
-                Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(
+                    imageVector = if (isExpanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = stringResource(R.string.trackpad_fullscreen),
+                    text = if (isExpanded) "Exit" else "Expand",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -375,16 +394,14 @@ fun TrackpadScreen(
             }
         }
 
-        // Control pills row
+        // Clean Decluttered Primary Control Row (fits comfortably without horizontal pill overflow)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             NensPillChip(
-                label = if (screenOn) "Screen: ON" else "Screen: OFF",
+                label = if (screenOn) "Screen ON" else "Screen OFF",
                 selected = screenOn,
                 accent = NensColors.AccentEmerald,
                 onClick = {
@@ -397,35 +414,6 @@ fun TrackpadScreen(
                 },
             )
             NensPillChip(
-                label = if (sharpQuality) "Sharp" else "Smooth",
-                selected = sharpQuality,
-                accent = NensColors.AccentCyan,
-                onClick = {
-                    sharpQuality = !sharpQuality
-                    onToggleSharp(sharpQuality)
-                },
-            )
-            NensPillChip(
-                label = if (preferMjpeg) "MJPEG" else "Auto (H.264)",
-                selected = !preferMjpeg,
-                accent = NensColors.AccentCyan,
-                onClick = {
-                    preferMjpeg = !preferMjpeg
-                    onTogglePreferMjpeg(preferMjpeg)
-                },
-            )
-            StreamBitratePreset.entries.forEach { preset ->
-                NensPillChip(
-                    label = preset.label,
-                    selected = bitratePreset == preset,
-                    accent = NensColors.AccentAmber,
-                    onClick = {
-                        bitratePreset = preset
-                        onSelectBitratePreset(preset)
-                    },
-                )
-            }
-            NensPillChip(
                 label = if (directTouch) "Direct" else "Pad",
                 selected = directTouch,
                 accent = NensColors.AccentViolet,
@@ -435,17 +423,43 @@ fun TrackpadScreen(
                 },
             )
             val monCount = state.monitors.size
-            NensPillChip(
-                label = if (monCount > 1) "Mon ${monitorIdx + 1}/$monCount" else "Disp 1",
-                selected = monCount > 1,
-                onClick = {
-                    if (monCount <= 1) {
-                        onRefreshMonitors()
-                    } else {
-                        monitorIdx = (monitorIdx + 1) % monCount
-                    }
-                },
-            )
+            val monSuffix = if (monCount > 1) " · Mon ${monitorIdx + 1}" else ""
+            val settingsInt = remember { MutableInteractionSource() }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = NensColors.CardSurfaceHi,
+                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                modifier = Modifier
+                    .weight(1f)
+                    .nensTactilePress(settingsInt, pressedScale = 0.96f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(
+                        interactionSource = settingsInt,
+                        indication = null,
+                    ) { showStreamSheet = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Stream Settings",
+                        tint = NensColors.AccentCyan,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "${bitratePreset.estimateLabel}$monSuffix",
+                        color = NensColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             val kbInteraction = remember { MutableInteractionSource() }
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -474,9 +488,15 @@ fun TrackpadScreen(
 
         // Battle-tested touch surface wrapped cleanly in AndroidView
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(272.dp),
+            modifier = if (isExpanded) {
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .height(272.dp)
+            },
             shape = RoundedCornerShape(24.dp),
             color = NensColors.CardSurface,
             border = BorderStroke(0.5.dp, NensColors.HairlineRim),
@@ -756,46 +776,201 @@ fun TrackpadScreen(
             )
         }
 
-        // Sensitivity Card
-        NensCard {
-            val pct = (((sensFloat - 0.6f) / 2.6f) * 100f).roundToInt().coerceIn(0, 100)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.TouchApp,
-                        contentDescription = null,
-                        tint = NensColors.AccentCyan,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Pointer Sensitivity",
-                        color = NensColors.TextPrimary,
-                        fontSize = 14.sp,
+        // Sensitivity Card (hidden when expanded so touch/screen takes full height)
+        if (!isExpanded) {
+            NensCard {
+                val pct = (((sensFloat - 0.6f) / 2.6f) * 100f).roundToInt().coerceIn(0, 100)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.TouchApp,
+                            contentDescription = null,
+                            tint = NensColors.AccentCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Pointer Sensitivity",
+                            color = NensColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    OdometerText(
+                        text = String.format(java.util.Locale.US, "%.2fx", sensFloat),
+                        color = NensColors.AccentCyan,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                OdometerText(
-                    text = String.format(java.util.Locale.US, "%.2fx", sensFloat),
-                    color = NensColors.AccentCyan,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Spacer(Modifier.height(6.dp))
+                NensCapsuleSlider(
+                    value = pct,
+                    onValueChangeLive = { p -> sensFloat = 0.6f + (p / 100f) * 2.6f },
+                    onValueCommit = { p ->
+                        val finalSens = (0.6f + (p / 100f) * 2.6f).coerceIn(0.6f, 3.2f)
+                        sensFloat = finalSens
+                        onSensitivityChange(finalSens)
+                    },
                 )
             }
-            Spacer(Modifier.height(6.dp))
-            NensCapsuleSlider(
-                value = pct,
-                onValueChangeLive = { p -> sensFloat = 0.6f + (p / 100f) * 2.6f },
-                onValueCommit = { p ->
-                    val finalSens = (0.6f + (p / 100f) * 2.6f).coerceIn(0.6f, 3.2f)
-                    sensFloat = finalSens
-                    onSensitivityChange(finalSens)
-                },
-            )
+        }
+    }
+
+    if (showStreamSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showStreamSheet = false },
+            sheetState = sheetState,
+            containerColor = NensColors.CardElevated,
+            contentColor = NensColors.TextPrimary,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "Stream & Trackpad Settings",
+                    color = NensColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                Text(
+                    text = "Bitrate & Bandwidth Target",
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StreamBitratePreset.entries.forEach { preset ->
+                        val selected = bitratePreset == preset
+                        val pInt = remember(preset) { MutableInteractionSource() }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nensTactilePress(pInt, pressedScale = 0.98f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(interactionSource = pInt, indication = null) {
+                                    bitratePreset = preset
+                                    onSelectBitratePreset(preset)
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) NensColors.AccentAmber.copy(alpha = 0.15f) else NensColors.CardSurfaceHi,
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (selected) NensColors.AccentAmber.copy(alpha = 0.45f) else NensColors.HairlineRim,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = preset.estimateLabel,
+                                    color = if (selected) NensColors.TextPrimary else NensColors.TextSecondary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "${preset.maxWidth}p · ${preset.maxFps} FPS",
+                                    style = TabularStyle,
+                                    color = if (selected) NensColors.AccentAmber else NensColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Codec, Clarity & Display",
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NensPillChip(
+                        label = if (sharpQuality) "Sharp" else "Smooth",
+                        selected = sharpQuality,
+                        accent = NensColors.AccentCyan,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            sharpQuality = !sharpQuality
+                            onToggleSharp(sharpQuality)
+                        },
+                    )
+                    NensPillChip(
+                        label = if (preferMjpeg) "MJPEG" else "Auto H.264",
+                        selected = !preferMjpeg,
+                        accent = NensColors.AccentCyan,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            preferMjpeg = !preferMjpeg
+                            onTogglePreferMjpeg(preferMjpeg)
+                        },
+                    )
+                    val monCount = state.monitors.size
+                    NensPillChip(
+                        label = if (monCount > 1) "Mon ${monitorIdx + 1}/$monCount" else "Disp 1",
+                        selected = monCount > 1,
+                        accent = NensColors.AccentEmerald,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (monCount <= 1) {
+                                onRefreshMonitors()
+                            } else {
+                                monitorIdx = (monitorIdx + 1) % monCount
+                            }
+                        },
+                    )
+                }
+
+                val pct = (((sensFloat - 0.6f) / 2.6f) * 100f).roundToInt().coerceIn(0, 100)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Pointer Sensitivity",
+                        color = NensColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    OdometerText(
+                        text = String.format(java.util.Locale.US, "%.2fx", sensFloat),
+                        color = NensColors.AccentCyan,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                NensCapsuleSlider(
+                    value = pct,
+                    onValueChangeLive = { p -> sensFloat = 0.6f + (p / 100f) * 2.6f },
+                    onValueCommit = { p ->
+                        val finalSens = (0.6f + (p / 100f) * 2.6f).coerceIn(0.6f, 3.2f)
+                        sensFloat = finalSens
+                        onSensitivityChange(finalSens)
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
         }
     }
 }

@@ -1020,7 +1020,7 @@ private fun TrackpadFullScreen(
                                     onClick = { HapticHelper.tap(view); onToggleCodec() },
                                 )
                                 NensPillChip(
-                                    label = bitratePreset.label,
+                                    label = bitratePreset.estimateLabel,
                                     selected = bitratePreset != StreamBitratePreset.BALANCED,
                                     accent = NensColors.AccentAmber,
                                     modifier = Modifier.fillMaxWidth(),
@@ -1141,7 +1141,7 @@ private fun TrackpadFullScreen(
                                 onClick = { HapticHelper.tap(view); onToggleCodec() },
                             )
                             NensPillChip(
-                                label = bitratePreset.label,
+                                label = bitratePreset.estimateLabel,
                                 selected = bitratePreset != StreamBitratePreset.BALANCED,
                                 accent = NensColors.AccentAmber,
                                 onClick = { HapticHelper.tap(view); onCycleBitratePreset() },

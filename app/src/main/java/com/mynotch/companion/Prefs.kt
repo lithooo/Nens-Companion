@@ -36,14 +36,15 @@ data class PinnedSnippet(
 enum class StreamBitratePreset(
     val key: String,
     val label: String,
+    val estimateLabel: String,
     val h264Bitrate: Int,
     val mjpegQuality: Int,
     val maxWidth: Int,
     val maxFps: Int,
 ) {
-    LOW("low", "Low", 1_500_000, 42, 854, 30),
-    BALANCED("balanced", "Balanced", 4_000_000, 62, 1080, 60),
-    ULTRA("ultra", "Ultra", 8_000_000, 84, 1440, 60),
+    LOW("low", "Low", "Low ~300 KB/s", 1_500_000, 42, 854, 30),
+    BALANCED("balanced", "Balanced", "Balanced ~800 KB/s", 4_000_000, 62, 1080, 60),
+    ULTRA("ultra", "Ultra", "Ultra ~2 MB/s", 8_000_000, 84, 1440, 60),
     ;
 
     companion object {

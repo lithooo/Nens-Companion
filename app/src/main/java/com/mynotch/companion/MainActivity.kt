@@ -47,57 +47,25 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.os.LocaleListCompat
@@ -245,6 +213,13 @@ class MainActivity : AppCompatActivity() {
             val curTab by activeTabFlow.collectAsState()
             var showPcSheet by remember { mutableStateOf(false) }
             var showRouteSheet by remember { mutableStateOf(false) }
+            var trackpadExpanded by remember { mutableStateOf(false) }
+
+            LaunchedEffect(curTab) {
+                if (curTab != 2 && trackpadExpanded) {
+                    trackpadExpanded = false
+                }
+            }
 
             LaunchedEffect(queue) {
                 uiState.update { it.copy(transferQueue = queue) }
@@ -370,6 +345,8 @@ class MainActivity : AppCompatActivity() {
                             2 -> TrackpadScreen(
                                 state = st,
                                 isActiveTab = curTab == 2,
+                                isExpanded = trackpadExpanded,
+                                onToggleExpanded = { trackpadExpanded = !trackpadExpanded },
                                 tpExec = tpExec,
                                 ensureSocket = ::ensureTrackpadSocket,
                                 onRefreshMonitors = ::loadMonitors,
@@ -392,15 +369,6 @@ class MainActivity : AppCompatActivity() {
                                 onSensitivityChange = { sens ->
                                     Prefs.setTrackpadSensitivity(this@MainActivity, sens)
                                     refreshStateFromPrefs()
-                                },
-                                onOpenFullscreen = { startScreen, monIdx ->
-                                    HybridClient.stopActiveScreenStream()
-                                    tpSocket?.cancelPendingAndClose()
-                                    startActivityWithNensTransition(
-                                        Intent(this@MainActivity, TrackpadActivity::class.java)
-                                            .putExtra("start_screen", startScreen)
-                                            .putExtra("monitor_index", monIdx),
-                                    )
                                 },
                             )
 
@@ -473,119 +441,18 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    val miniView = LocalView.current
-                    val rsMini = st.remoteStatus
-                    val activeMiniSess = rsMini?.sessions?.firstOrNull { it.sessionId == st.selectedSessionId }
-                        ?: rsMini?.sessions?.firstOrNull { it.isActive }
-                        ?: rsMini?.sessions?.firstOrNull()
-                    val miniTitle = activeMiniSess?.title?.takeIf { it.isNotBlank() } ?: rsMini?.trackTitle.orEmpty()
-                    val miniArtist = activeMiniSess?.artist?.takeIf { it.isNotBlank() } ?: rsMini?.trackArtist.orEmpty()
-                    val miniPlaying = activeMiniSess?.isPlaying ?: (rsMini?.isPlaying == true)
-                    val miniKey = "$miniTitle|$miniArtist"
-                    var dismissedMiniKey by remember { mutableStateOf<String?>(null) }
-                    var miniDragX by remember(miniKey) { mutableFloatStateOf(0f) }
-                    if (dismissedMiniKey != null && dismissedMiniKey != miniKey && miniPlaying) {
-                        dismissedMiniKey = null
-                    }
-                    val showMiniBar = st.isOnline &&
-                        curTab != 1 &&
-                        rsMini != null &&
-                        (rsMini.hasMedia || activeMiniSess != null) &&
-                        miniTitle.isNotBlank() &&
-                        miniPlaying &&
-                        dismissedMiniKey != miniKey
-
                     AnimatedVisibility(
-                        visible = showMiniBar,
+                        visible = !(curTab == 2 && trackpadExpanded),
                         enter = slideInVertically(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { it / 2 } + fadeIn(tween(180)),
                         exit = slideOutVertically(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { it / 2 } + fadeOut(tween(140)),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 86.dp),
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .offset { IntOffset(miniDragX.roundToInt(), 0) }
-                                .pointerInput(miniKey) {
-                                    detectHorizontalDragGestures(
-                                        onDragEnd = {
-                                            if (abs(miniDragX) > 110f) {
-                                                HapticHelper.tap(miniView)
-                                                dismissedMiniKey = miniKey
-                                            }
-                                            miniDragX = 0f
-                                        },
-                                        onDragCancel = { miniDragX = 0f },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            miniDragX = (miniDragX + dragAmount).coerceIn(-220f, 220f)
-                                        },
-                                    )
-                                }
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onTabSelected(1) },
-                            shape = RoundedCornerShape(20.dp),
-                            color = NensColors.CardElevated.copy(alpha = 0.96f),
-                            border = BorderStroke(0.5.dp, NensColors.HairlineStrong),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = NensColors.AccentCyan,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = miniTitle,
-                                        color = NensColors.TextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (miniArtist.isNotBlank()) {
-                                        Text(
-                                            text = miniArtist,
-                                            color = NensColors.TextSecondary,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        HapticHelper.tap(miniView)
-                                        sendRemote("play_pause")
-                                    },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (miniPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play or pause",
-                                        tint = NensColors.TextPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    NensSpringBottomBar(
-                        items = navItems,
-                        selectedIndex = curTab,
-                        onSelect = ::onTabSelected,
                         modifier = Modifier.align(Alignment.BottomCenter),
-                    )
+                    ) {
+                        NensSpringBottomBar(
+                            items = navItems,
+                            selectedIndex = curTab,
+                            onSelect = ::onTabSelected,
+                        )
+                    }
 
                     if (showPcSheet && st.pairedPcs.isNotEmpty()) {
                         ObsidianPcSelectorSheet(

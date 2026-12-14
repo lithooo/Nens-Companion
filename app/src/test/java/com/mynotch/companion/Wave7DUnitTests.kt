@@ -126,4 +126,22 @@ class Wave7DUnitTests {
             StreamBandwidthMeter.formatHudSuffix(1.2 * 1024.0 * 1024.0, (8.4 * 1024.0 * 1024.0).toLong()),
         )
     }
+
+    @Test
+    fun benchmarkResultSupportsFourRoutesIncludingCloudflareAndDisconnectedUsb() {
+        val res = RouteBenchmarkResult(
+            usbMs = null,
+            wifiMs = 12L,
+            tailscaleMs = 38L,
+            cloudflareMs = 84L,
+            fastestRoute = ConnectionRoutePref.LOCAL_WIFI,
+            fastestLabel = "Local Wi-Fi",
+            timestampMs = 1234L,
+        )
+        assertNull(res.usbMs)
+        assertEquals(12L, res.wifiMs)
+        assertEquals(38L, res.tailscaleMs)
+        assertEquals(84L, res.cloudflareMs)
+        assertEquals("Local Wi-Fi", res.fastestLabel)
+    }
 }

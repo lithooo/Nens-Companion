@@ -761,42 +761,51 @@ fun HomeScreen(
                 }
             }
 
-            // 4. Compact Horizontal Quick-Action Pill Strip (1-Tap Actions)
+            // 4. Clean 2x2 Quick-Action Grid (1-Tap Actions, zero horizontal scrolling)
             item(key = "quick_action_pills") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CompactQuickActionPill(
-                        label = stringResource(R.string.action_send_files),
-                        icon = Icons.Rounded.UploadFile,
-                        accent = NensColors.AccentCyan,
-                        enabled = paired,
-                        onClick = onSendFiles,
-                    )
-                    CompactQuickActionPill(
-                        label = stringResource(R.string.action_push_clip),
-                        icon = Icons.Rounded.ContentCopy,
-                        accent = NensColors.AccentAmber,
-                        enabled = paired,
-                        onClick = onPushClipboard,
-                    )
-                    CompactQuickActionPill(
-                        label = stringResource(R.string.action_voice_memo),
-                        icon = Icons.Rounded.Mic,
-                        accent = NensColors.AccentRose,
-                        enabled = paired,
-                        onClick = onOpenVoiceMemo,
-                    )
-                    CompactQuickActionPill(
-                        label = stringResource(R.string.action_scan_pdf),
-                        icon = Icons.Rounded.DocumentScanner,
-                        accent = NensColors.AccentEmerald,
-                        enabled = paired,
-                        onClick = onScanDocument,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CompactQuickActionPill(
+                            label = stringResource(R.string.action_send_files),
+                            icon = Icons.Rounded.UploadFile,
+                            accent = NensColors.AccentCyan,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onSendFiles,
+                        )
+                        CompactQuickActionPill(
+                            label = stringResource(R.string.action_push_clip),
+                            icon = Icons.Rounded.ContentCopy,
+                            accent = NensColors.AccentAmber,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onPushClipboard,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CompactQuickActionPill(
+                            label = stringResource(R.string.action_voice_memo),
+                            icon = Icons.Rounded.Mic,
+                            accent = NensColors.AccentRose,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenVoiceMemo,
+                        )
+                        CompactQuickActionPill(
+                            label = stringResource(R.string.action_scan_pdf),
+                            icon = Icons.Rounded.DocumentScanner,
+                            accent = NensColors.AccentEmerald,
+                            enabled = paired,
+                            modifier = Modifier.weight(1f),
+                            onClick = onScanDocument,
+                        )
+                    }
                 }
             }
 
@@ -1113,33 +1122,36 @@ private fun CompactQuickActionPill(
     icon: ImageVector,
     accent: Color,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .nensTactilePress(interactionSource, enabled = enabled, pressedScale = 0.94f)
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             ),
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (enabled) NensColors.CardSurfaceHi else NensColors.CardSurfaceHi.copy(alpha = 0.5f),
         border = BorderStroke(0.5.dp, if (enabled) NensColors.HairlineRim else Color.Transparent),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (enabled) accent else NensColors.TextMuted,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
             Text(
                 text = label,
@@ -1147,7 +1159,7 @@ private fun CompactQuickActionPill(
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

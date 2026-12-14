@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -505,14 +504,67 @@ fun RemoteScreen(
                                     fontSize = 12.sp,
                                 )
                             } else {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(state.audioOutputs, key = { it.id }) { dev ->
-                                        NensPillChip(
-                                            label = if (dev.isDefault) "● ${dev.name}" else dev.name,
-                                            selected = dev.isDefault,
-                                            accent = NensColors.AccentEmerald,
-                                            onClick = { onSelectAudioOutput(dev.id) },
-                                        )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    state.audioOutputs.forEach { dev ->
+                                        val isActive = dev.isDefault
+                                        val devInt = remember(dev.id) { MutableInteractionSource() }
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .nensTactilePress(devInt, pressedScale = 0.98f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable(
+                                                    interactionSource = devInt,
+                                                    indication = null,
+                                                ) {
+                                                    onSelectAudioOutput(dev.id)
+                                                },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (isActive) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.CardSurfaceHi,
+                                            border = BorderStroke(
+                                                0.5.dp,
+                                                if (isActive) NensColors.AccentEmerald.copy(alpha = 0.45f) else NensColors.HairlineRim,
+                                            ),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (isActive) NensColors.AccentEmerald else NensColors.TextMuted.copy(alpha = 0.5f)),
+                                                )
+                                                Text(
+                                                    text = dev.name,
+                                                    color = if (isActive) NensColors.TextPrimary else NensColors.TextSecondary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (isActive) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = NensColors.AccentEmerald.copy(alpha = 0.18f),
+                                                        border = BorderStroke(0.5.dp, NensColors.AccentEmerald.copy(alpha = 0.45f)),
+                                                    ) {
+                                                        Text(
+                                                            text = "Active",
+                                                            color = NensColors.AccentEmerald,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -32,8 +32,8 @@ android {
         applicationId = "com.mynotch.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "5.2.0"
+        versionCode = 15
+        versionName = "5.3.0"
     }
 
     buildFeatures {
