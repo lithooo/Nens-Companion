@@ -213,11 +213,11 @@ class MainActivity : AppCompatActivity() {
             val curTab by activeTabFlow.collectAsState()
             var showPcSheet by remember { mutableStateOf(false) }
             var showRouteSheet by remember { mutableStateOf(false) }
-            var trackpadExpanded by remember { mutableStateOf(false) }
+            var trackpadNavHidden by remember { mutableStateOf(false) }
 
             LaunchedEffect(curTab) {
-                if (curTab != 2 && trackpadExpanded) {
-                    trackpadExpanded = false
+                if (curTab != 2 && trackpadNavHidden) {
+                    trackpadNavHidden = false
                 }
             }
 
@@ -345,8 +345,8 @@ class MainActivity : AppCompatActivity() {
                             2 -> TrackpadScreen(
                                 state = st,
                                 isActiveTab = curTab == 2,
-                                isExpanded = trackpadExpanded,
-                                onToggleExpanded = { trackpadExpanded = !trackpadExpanded },
+                                isNavHidden = trackpadNavHidden,
+                                onToggleNavHidden = { trackpadNavHidden = !trackpadNavHidden },
                                 tpExec = tpExec,
                                 ensureSocket = ::ensureTrackpadSocket,
                                 onRefreshMonitors = ::loadMonitors,
@@ -442,7 +442,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     AnimatedVisibility(
-                        visible = !(curTab == 2 && trackpadExpanded),
+                        visible = !(curTab == 2 && trackpadNavHidden),
                         enter = slideInVertically(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { it / 2 } + fadeIn(tween(180)),
                         exit = slideOutVertically(animationSpec = MotionSpecs.SpatialIntOffsetSpring) { it / 2 } + fadeOut(tween(140)),
                         modifier = Modifier.align(Alignment.BottomCenter),

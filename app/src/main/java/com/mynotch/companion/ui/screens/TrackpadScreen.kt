@@ -36,17 +36,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -83,7 +78,6 @@ import com.mynotch.companion.R
 import com.mynotch.companion.StreamBandwidthMeter
 import com.mynotch.companion.StreamBitratePreset
 import com.mynotch.companion.ui.components.NensCapsuleSlider
-import com.mynotch.companion.ui.components.NensCard
 import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.components.OdometerText
 import com.mynotch.companion.ui.theme.NensColors
@@ -105,8 +99,8 @@ import kotlin.math.roundToInt
 fun TrackpadScreen(
     state: NensUiState,
     isActiveTab: Boolean,
-    isExpanded: Boolean,
-    onToggleExpanded: () -> Unit,
+    isNavHidden: Boolean,
+    onToggleNavHidden: () -> Unit,
     tpExec: ExecutorService,
     ensureSocket: () -> HybridClient.TrackpadSocketClient?,
     onRefreshMonitors: () -> Unit,
@@ -287,26 +281,19 @@ fun TrackpadScreen(
         }
     }
 
-    val rootModifier = if (isExpanded) {
-        Modifier
-            .fillMaxSize()
-            .background(NensColors.OledBlack)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)
-    } else {
-        Modifier
-            .fillMaxSize()
-            .background(NensColors.OledBlack)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp)
-    }
-
     Column(
-        modifier = rootModifier,
-        verticalArrangement = Arrangement.spacedBy(if (isExpanded) 10.dp else 12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NensColors.OledBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = 10.dp,
+                bottom = if (isNavHidden) 12.dp else 92.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -321,9 +308,9 @@ fun TrackpadScreen(
                 Text(
                     text = stringResource(R.string.trackpad_title),
                     color = NensColors.TextPrimary,
-                    fontSize = if (isExpanded) 22.sp else 28.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.7).sp,
+                    letterSpacing = (-0.65).sp,
                 )
                 if (screenOn) {
                     val bwSuffix = StreamBandwidthMeter.formatHudSuffix(hudRateBps, hudTotalBytes)
@@ -361,36 +348,43 @@ fun TrackpadScreen(
                     )
                 }
             }
-            val fullInteraction = remember { MutableInteractionSource() }
-            Button(
-                onClick = onToggleExpanded,
-                interactionSource = fullInteraction,
-                modifier = Modifier.nensTactilePress(fullInteraction, pressedScale = 0.94f),
-                shape = RoundedCornerShape(14.dp),
+            val navToggleInt = remember { MutableInteractionSource() }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isNavHidden) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.CardSurfaceHi,
                 border = BorderStroke(
-                    0.5.dp,
-                    if (isExpanded) NensColors.AccentEmerald.copy(alpha = 0.35f) else NensColors.AccentCyan.copy(alpha = 0.28f),
+                    0.75.dp,
+                    if (isNavHidden) {
+                        NensColors.accentSpecularRim(NensColors.AccentEmerald, topAlpha = 0.42f, bottomAlpha = 0.10f)
+                    } else {
+                        NensColors.SpecularRimBrush
+                    },
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isExpanded) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.AccentCyan.copy(alpha = 0.14f),
-                    contentColor = if (isExpanded) NensColors.AccentEmerald else NensColors.AccentCyan,
-                ),
+                modifier = Modifier
+                    .nensTactilePress(navToggleInt, pressedScale = 0.94f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(interactionSource = navToggleInt, indication = null, onClick = onToggleNavHidden),
             ) {
-                Icon(
-                    imageVector = if (isExpanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (isExpanded) "Exit" else "Expand",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isNavHidden) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = if (isNavHidden) "Show Navigation Bar" else "Focus Fullscreen",
+                        tint = if (isNavHidden) NensColors.AccentEmerald else NensColors.TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (isNavHidden) "Nav" else "Focus",
+                        color = if (isNavHidden) NensColors.AccentEmerald else NensColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
 
@@ -428,7 +422,7 @@ fun TrackpadScreen(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = NensColors.CardSurfaceHi,
-                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                border = BorderStroke(0.75.dp, NensColors.SpecularRimBrush),
                 modifier = Modifier
                     .weight(1f)
                     .nensTactilePress(settingsInt, pressedScale = 0.96f)
@@ -464,7 +458,7 @@ fun TrackpadScreen(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = NensColors.CardSurfaceHi,
-                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                border = BorderStroke(0.75.dp, NensColors.SpecularRimBrush),
                 modifier = Modifier
                     .nensTactilePress(kbInteraction, pressedScale = 0.92f)
                     .clip(RoundedCornerShape(999.dp))
@@ -486,20 +480,21 @@ fun TrackpadScreen(
             }
         }
 
-        // Battle-tested touch surface wrapped cleanly in AndroidView
+        // Direct full-canvas touch & stream surface
         Surface(
-            modifier = if (isExpanded) {
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .height(272.dp)
-            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
             shape = RoundedCornerShape(24.dp),
-            color = NensColors.CardSurface,
-            border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+            color = NensColors.SurfaceRecessed,
+            border = BorderStroke(
+                0.75.dp,
+                if (screenOn) {
+                    NensColors.accentSpecularRim(NensColors.AccentEmerald, topAlpha = 0.36f, bottomAlpha = 0.08f)
+                } else {
+                    NensColors.SpecularRimBrush
+                },
+            ),
         ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -774,50 +769,6 @@ fun TrackpadScreen(
                     }
                 },
             )
-        }
-
-        // Sensitivity Card (hidden when expanded so touch/screen takes full height)
-        if (!isExpanded) {
-            NensCard {
-                val pct = (((sensFloat - 0.6f) / 2.6f) * 100f).roundToInt().coerceIn(0, 100)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.TouchApp,
-                            contentDescription = null,
-                            tint = NensColors.AccentCyan,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Pointer Sensitivity",
-                            color = NensColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    OdometerText(
-                        text = String.format(java.util.Locale.US, "%.2fx", sensFloat),
-                        color = NensColors.AccentCyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                NensCapsuleSlider(
-                    value = pct,
-                    onValueChangeLive = { p -> sensFloat = 0.6f + (p / 100f) * 2.6f },
-                    onValueCommit = { p ->
-                        val finalSens = (0.6f + (p / 100f) * 2.6f).coerceIn(0.6f, 3.2f)
-                        sensFloat = finalSens
-                        onSensitivityChange(finalSens)
-                    },
-                )
-            }
         }
     }
 

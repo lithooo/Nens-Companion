@@ -129,9 +129,9 @@ fun SettingsScreen(
                 Text(
                     text = stringResource(R.string.settings_title),
                     color = NensColors.TextPrimary,
-                    fontSize = 28.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.7).sp,
+                    letterSpacing = (-0.65).sp,
                 )
                 Text(
                     text = stringResource(R.string.settings_subtitle),
@@ -863,8 +863,8 @@ private fun PermissionDotTile(
                 onClick = onClick,
             ),
         shape = RoundedCornerShape(16.dp),
-        color = NensColors.CardSurfaceHi,
-        border = BorderStroke(0.5.dp, dotColor.copy(alpha = 0.24f)),
+        color = NensColors.SurfaceRecessed,
+        border = BorderStroke(0.75.dp, NensColors.accentSpecularRim(dotColor, topAlpha = 0.34f, bottomAlpha = 0.08f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),

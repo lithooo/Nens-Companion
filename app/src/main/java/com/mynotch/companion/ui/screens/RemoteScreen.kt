@@ -230,9 +230,9 @@ fun RemoteScreen(
                                 Text(
                                     text = stringResource(R.string.remote_title),
                                     color = NensColors.TextPrimary,
-                                    fontSize = 28.sp,
+                                    fontSize = 26.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.7).sp,
+                                    letterSpacing = (-0.65).sp,
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -282,9 +282,9 @@ fun RemoteScreen(
                         }
 
                         NensCard(
-                            containerColor = NensColors.CardSurface,
-                            cornerRadius = 26.dp,
-                            borderColor = ambientColor.copy(alpha = 0.24f),
+                            containerColor = NensColors.CardSurfaceHi,
+                            cornerRadius = 24.dp,
+                            borderBrush = NensColors.accentSpecularRim(ambientColor, topAlpha = 0.36f, bottomAlpha = 0.06f),
                             contentPadding = PaddingValues(0.dp),
                         ) {
                             Box(
@@ -293,9 +293,9 @@ fun RemoteScreen(
                                     .background(
                                         Brush.verticalGradient(
                                             listOf(
-                                                ambientColor.copy(alpha = 0.28f),
-                                                NensColors.CardSurface.copy(alpha = 0.94f),
-                                                NensColors.CardSurface,
+                                                ambientColor.copy(alpha = 0.24f),
+                                                NensColors.CardSurfaceHi.copy(alpha = 0.94f),
+                                                NensColors.CardSurfaceHi,
                                             )
                                         )
                                     )
@@ -519,11 +519,11 @@ fun RemoteScreen(
                                                 ) {
                                                     onSelectAudioOutput(dev.id)
                                                 },
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = if (isActive) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.CardSurfaceHi,
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (isActive) NensColors.AccentEmerald.copy(alpha = 0.14f) else NensColors.SurfaceRecessed,
                                             border = BorderStroke(
-                                                0.5.dp,
-                                                if (isActive) NensColors.AccentEmerald.copy(alpha = 0.45f) else NensColors.HairlineRim,
+                                                0.75.dp,
+                                                if (isActive) NensColors.accentSpecularRim(NensColors.AccentEmerald, 0.45f, 0.12f) else NensColors.SpecularRimBrush,
                                             ),
                                         ) {
                                             Row(
@@ -594,10 +594,10 @@ fun RemoteScreen(
 
                     // Clean 2x2 Remote Controls Grid (Zero Duplicates)
                     item(key = "remote_controls_grid") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 NensBentoButton(
                                     title = "App Mixer",
@@ -627,7 +627,7 @@ fun RemoteScreen(
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 NensBentoButton(
                                     title = "Screenshot PC",
@@ -1177,32 +1177,42 @@ private fun StatMetricColumn(
         animationSpec = MotionSpecs.SpatialSpring,
         label = "statFrac_$label",
     )
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(
-            text = label,
-            color = NensColors.TextSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        OdometerText(
-            text = value,
-            color = NensColors.TextPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(NensColors.CardSurfaceHi),
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = NensColors.SurfaceRecessed,
+        border = BorderStroke(0.75.dp, NensColors.SpecularRimBrush),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            Text(
+                text = label,
+                color = NensColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            OdometerText(
+                text = value,
+                color = NensColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(animatedFrac)
+                    .fillMaxWidth()
                     .height(3.dp)
-                    .background(accent),
-            )
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(NensColors.CardSurfaceHi),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedFrac)
+                        .height(3.dp)
+                        .background(accent),
+                )
+            }
         }
     }
 }

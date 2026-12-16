@@ -91,9 +91,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun NensCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = NensColors.CardSurface,
-    cornerRadius: Dp = 24.dp,
+    containerColor: Color = NensColors.CardSurfaceHi,
+    cornerRadius: Dp = 23.dp,
     borderColor: Color = NensColors.HairlineRim,
+    borderBrush: Brush? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
@@ -107,6 +108,19 @@ fun NensCard(
         animationSpec = tween(120),
         label = "cardBg",
     )
+    val resolvedBorder = when {
+        borderBrush != null -> BorderStroke(0.75.dp, borderBrush)
+        borderColor == Color.Transparent -> null
+        borderColor == NensColors.HairlineRim -> BorderStroke(0.75.dp, NensColors.SpecularRimBrush)
+        else -> BorderStroke(
+            0.75.dp,
+            NensColors.accentSpecularRim(
+                borderColor,
+                topAlpha = (borderColor.alpha * 1.15f).coerceAtMost(0.55f),
+                bottomAlpha = (borderColor.alpha * 0.35f).coerceAtLeast(0.05f),
+            ),
+        )
+    }
     Surface(
         modifier = modifier
             .then(
@@ -126,7 +140,7 @@ fun NensCard(
             ),
         shape = shape,
         color = resolvedBg,
-        border = if (borderColor == Color.Transparent) null else BorderStroke(0.5.dp, borderColor),
+        border = resolvedBorder,
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
     }
@@ -143,7 +157,7 @@ fun NensIconButton(
     containerColor: Color = NensColors.CardSurfaceHi,
     tint: Color = NensColors.TextPrimary,
     borderColor: Color = NensColors.HairlineRim,
-    cornerRadius: Dp = 13.dp,
+    cornerRadius: Dp = 14.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -152,6 +166,11 @@ fun NensIconButton(
         animationSpec = tween(110),
         label = "iconBtnBg",
     )
+    val resolvedBorder = when (borderColor) {
+        Color.Transparent -> null
+        NensColors.HairlineRim -> BorderStroke(0.75.dp, NensColors.SpecularRimBrush)
+        else -> BorderStroke(0.75.dp, borderColor)
+    }
     val shape = RoundedCornerShape(cornerRadius)
     Surface(
         modifier = modifier
@@ -165,7 +184,7 @@ fun NensIconButton(
             ),
         shape = shape,
         color = bg,
-        border = if (borderColor == Color.Transparent) null else BorderStroke(0.5.dp, borderColor),
+        border = resolvedBorder,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -190,20 +209,27 @@ fun NensBentoButton(
 ) {
     NensCard(
         modifier = modifier,
-        containerColor = if (enabled) NensColors.CardSurface else NensColors.CardSurface.copy(alpha = 0.55f),
+        containerColor = if (enabled) NensColors.CardSurfaceHi else NensColors.CardSurface.copy(alpha = 0.55f),
         cornerRadius = 22.dp,
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(15.dp),
         onClick = if (enabled) onClick else null,
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(accent.copy(alpha = if (enabled) 0.14f else 0.06f))
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            accent.copy(alpha = if (enabled) 0.22f else 0.08f),
+                            accent.copy(alpha = if (enabled) 0.10f else 0.04f),
+                        )
+                    )
+                )
                 .border(
-                    width = 0.5.dp,
-                    color = accent.copy(alpha = if (enabled) 0.22f else 0.08f),
-                    shape = RoundedCornerShape(12.dp),
+                    width = 0.75.dp,
+                    brush = NensColors.accentSpecularRim(accent),
+                    shape = CircleShape,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -228,7 +254,7 @@ fun NensBentoButton(
             Text(
                 text = subtitle,
                 color = NensColors.TextSecondary,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -377,22 +403,22 @@ fun NensControlCenterSlider(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(54.dp)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             },
-        shape = RoundedCornerShape(18.dp),
-        color = NensColors.CardSurfaceHi,
+        shape = RoundedCornerShape(20.dp),
+        color = NensColors.SurfaceRecessed,
         border = BorderStroke(
-            width = 0.5.dp,
-            color = if (isDragging) effectiveAccent.copy(alpha = 0.45f) else NensColors.HairlineRim,
+            width = 0.75.dp,
+            brush = if (isDragging) NensColors.accentSpecularRim(effectiveAccent, 0.55f, 0.16f) else NensColors.SpecularRimBrush,
         ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .pointerInput(enabled, isRtl) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
@@ -553,11 +579,11 @@ fun NensSpringBottomBar(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp),
-            shape = RoundedCornerShape(31.dp),
-            color = NensColors.CardElevated,
-            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.09f)),
-            shadowElevation = 18.dp,
+                .height(64.dp),
+            shape = RoundedCornerShape(32.dp),
+            color = NensColors.CardElevated.copy(alpha = 0.94f),
+            border = BorderStroke(0.75.dp, NensColors.SpecularRimStrongBrush),
+            shadowElevation = 22.dp,
         ) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -585,12 +611,14 @@ fun NensSpringBottomBar(
                         .width(slotWidth)
                         .fillMaxHeight()
                         .graphicsLayer { translationX = indicatorXState.value }
-                        .clip(RoundedCornerShape(26.dp))
+                        .clip(RoundedCornerShape(27.dp))
                         .background(NensColors.CardPressed)
                         .border(
-                            width = 0.5.dp,
-                            color = Color.White.copy(alpha = 0.09f),
-                            shape = RoundedCornerShape(26.dp),
+                            width = 0.75.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.02f))
+                            ),
+                            shape = RoundedCornerShape(27.dp),
                         ),
                 )
 
@@ -876,7 +904,7 @@ fun NensStatusPill(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = NensColors.CardSurfaceHi,
-        border = BorderStroke(0.5.dp, dotColor.copy(alpha = 0.28f)),
+        border = BorderStroke(0.75.dp, NensColors.accentSpecularRim(dotColor, topAlpha = 0.36f, bottomAlpha = 0.10f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -920,11 +948,11 @@ fun NensPillChip(
         animationSpec = tween(160),
         label = "chipBg",
     )
-    val rim by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.42f) else NensColors.HairlineRim,
-        animationSpec = tween(160),
-        label = "chipRim",
-    )
+    val borderBrush = if (selected) {
+        NensColors.accentSpecularRim(accent, topAlpha = 0.45f, bottomAlpha = 0.12f)
+    } else {
+        NensColors.SpecularRimBrush
+    }
     val textColor by animateColorAsState(
         targetValue = if (selected) accent else NensColors.TextSecondary,
         animationSpec = tween(160),
@@ -941,7 +969,7 @@ fun NensPillChip(
             ),
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = BorderStroke(0.5.dp, rim),
+        border = BorderStroke(0.75.dp, borderBrush),
     ) {
         Box(
             contentAlignment = Alignment.Center,

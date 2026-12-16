@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -77,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -191,16 +193,16 @@ fun HomeScreen(
                         Text(
                             text = stringResource(R.string.home_title),
                             color = NensColors.TextPrimary,
-                            fontSize = 28.sp,
+                            fontSize = 26.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.7).sp,
+                            letterSpacing = (-0.65).sp,
                         )
                         if (paired) {
                             val pcChipInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = NensColors.CardSurfaceHi,
-                                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                                color = NensColors.SurfaceRecessed,
+                                border = BorderStroke(0.75.dp, NensColors.SpecularRimBrush),
                                 modifier = Modifier
                                     .nensTactilePress(pcChipInteraction, pressedScale = 0.94f)
                                     .clip(RoundedCornerShape(999.dp))
@@ -763,10 +765,10 @@ fun HomeScreen(
 
             // 4. Clean 2x2 Quick-Action Grid (1-Tap Actions, zero horizontal scrolling)
             item(key = "quick_action_pills") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CompactQuickActionPill(
                             label = stringResource(R.string.action_send_files),
@@ -787,7 +789,7 @@ fun HomeScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CompactQuickActionPill(
                             label = stringResource(R.string.action_voice_memo),
@@ -814,15 +816,15 @@ fun HomeScreen(
                 Text(
                     text = stringResource(R.string.home_core_tools),
                     color = NensColors.TextSecondary,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 2.dp, start = 4.dp),
                 )
             }
 
             item(key = "core_tools_bento") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         NensBentoButton(
                             title = stringResource(R.string.action_pc_files),
                             subtitle = stringResource(R.string.action_pc_files_sub),
@@ -842,7 +844,7 @@ fun HomeScreen(
                             onClick = onOpenClipboardHistory,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         val focusSub = state.focusStatus?.let { fs ->
                             val mm = fs.remainingSecs / 60
                             val ss = fs.remainingSecs % 60
@@ -1129,34 +1131,54 @@ private fun CompactQuickActionPill(
     Surface(
         modifier = modifier
             .nensTactilePress(interactionSource, enabled = enabled, pressedScale = 0.94f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(22.dp))
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             ),
-        shape = RoundedCornerShape(16.dp),
-        color = if (enabled) NensColors.CardSurfaceHi else NensColors.CardSurfaceHi.copy(alpha = 0.5f),
-        border = BorderStroke(0.5.dp, if (enabled) NensColors.HairlineRim else Color.Transparent),
+        shape = RoundedCornerShape(22.dp),
+        color = if (enabled) NensColors.CardSurfaceHi else NensColors.CardSurface.copy(alpha = 0.55f),
+        border = if (enabled) BorderStroke(0.75.dp, NensColors.SpecularRimBrush) else null,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                .padding(horizontal = 13.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (enabled) accent else NensColors.TextMuted,
-                modifier = Modifier.size(16.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                accent.copy(alpha = if (enabled) 0.22f else 0.08f),
+                                accent.copy(alpha = if (enabled) 0.10f else 0.04f),
+                            )
+                        )
+                    )
+                    .border(
+                        width = 0.75.dp,
+                        brush = NensColors.accentSpecularRim(accent, topAlpha = 0.36f, bottomAlpha = 0.08f),
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (enabled) accent else NensColors.TextMuted,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
             Text(
                 text = label,
                 color = if (enabled) NensColors.TextPrimary else NensColors.TextMuted,
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
