@@ -21,6 +21,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -33,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +55,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -62,23 +65,34 @@ import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -197,13 +211,18 @@ private data class QuickPreviewState(
 
 private data class PcFilesUiState(
     val pcName: String = "",
-    val root: String = "downloads",
+    val root: String = "this_pc",
     val currentPath: String = "",
+    val drives: List<LogicalDriveInfo> = emptyList(),
+    val quickAccess: List<QuickAccessShortcut> = emptyList(),
     val searchQuery: String = "",
     val sortMode: String = "newest",
     val routeLabel: String = "",
     val isRefreshing: Boolean = false,
     val statusLine: String = "Loading...",
+    val protectedFolderMessage: String? = null,
+    val uploadingLabel: String? = null,
+    val uploadProgress: Float? = null,
     val rawEntries: List<PcFileEntry> = emptyList(),
     val selectedPaths: Set<String> = emptySet(),
     val batchBusy: Boolean = false,
@@ -218,6 +237,13 @@ class PcFilesActivity : AppCompatActivity() {
     private val stateFlow = MutableStateFlow(PcFilesUiState())
     private val previewSessionCounter = AtomicLong(0L)
     private var activePreviewCancel: AtomicBoolean? = null
+
+    private val uploadFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        uploadUrisToCurrentFolder(uris)
+    }
 
     private val thumbCache = object : LruCache<String, Bitmap>(10 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -246,20 +272,44 @@ class PcFilesActivity : AppCompatActivity() {
                     state = st,
                     onBack = { finish() },
                     onSwitchRoot = { root ->
-                        if (stateFlow.value.root != root) {
-                            stateFlow.update { it.copy(root = root, currentPath = "") }
-                            loadDirectory()
+                        stateFlow.update {
+                            it.copy(
+                                root = root,
+                                currentPath = "",
+                                selectedPaths = emptySet(),
+                                protectedFolderMessage = null,
+                                searchQuery = "",
+                            )
                         }
+                        loadDirectory()
+                    },
+                    onNavigateBreadcrumb = { targetRoot, targetPath ->
+                        stateFlow.update {
+                            it.copy(
+                                root = targetRoot,
+                                currentPath = targetPath,
+                                selectedPaths = emptySet(),
+                                protectedFolderMessage = null,
+                            )
+                        }
+                        loadDirectory()
                     },
                     onGoUp = {
-                        val cur = stateFlow.value.currentPath
-                        if (cur.isNotEmpty()) {
-                            val parent = if (cur.contains('/')) cur.substringBeforeLast('/') else ""
-                            stateFlow.update { it.copy(currentPath = parent) }
-                            loadDirectory()
+                        val stCur = stateFlow.value
+                        when {
+                            stCur.currentPath.isNotEmpty() -> {
+                                val parent = if (stCur.currentPath.contains('/')) stCur.currentPath.substringBeforeLast('/') else ""
+                                stateFlow.update { it.copy(currentPath = parent, protectedFolderMessage = null) }
+                                loadDirectory()
+                            }
+                            stCur.root != "this_pc" -> {
+                                stateFlow.update { it.copy(root = "this_pc", currentPath = "", protectedFolderMessage = null, searchQuery = "") }
+                                loadDirectory()
+                            }
                         }
                     },
                     onRefresh = ::loadDirectory,
+                    onUploadHere = { uploadFilesLauncher.launch(arrayOf("*/*")) },
                     onSearchChange = { q -> stateFlow.update { it.copy(searchQuery = q) } },
                     onSortChange = { s -> stateFlow.update { it.copy(sortMode = s) } },
                     onEntryClick = ::handleEntryClick,
@@ -314,7 +364,55 @@ class PcFilesActivity : AppCompatActivity() {
         val cfg = Prefs.getPairedPc(this) ?: return
         val root = stateFlow.value.root
         val relPath = stateFlow.value.currentPath
-        stateFlow.update { it.copy(isRefreshing = true, statusLine = "Loading ${root.replaceFirstChar { c -> c.uppercase() }}...") }
+        if (root == "this_pc") {
+            stateFlow.update {
+                it.copy(
+                    isRefreshing = true,
+                    protectedFolderMessage = null,
+                    statusLine = "Loading This PC drives...",
+                )
+            }
+            ioExec.execute {
+                runCatching {
+                    HybridClient.fetchThisPcRoots(this, cfg)
+                }.onSuccess { snap ->
+                    mainHandler.post {
+                        stateFlow.update {
+                            it.copy(
+                                isRefreshing = false,
+                                routeLabel = snap.route,
+                                drives = snap.drives,
+                                quickAccess = snap.quickAccess,
+                                rawEntries = emptyList(),
+                                protectedFolderMessage = null,
+                                statusLine = "${snap.drives.size} drive(s) · ${snap.quickAccess.size} shortcuts · via ${snap.route}",
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    mainHandler.post {
+                        stateFlow.update {
+                            it.copy(
+                                isRefreshing = false,
+                                statusLine = "Error: ${err.message}",
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val rootTitle = stateFlow.value.drives.firstOrNull { it.rootId.equals(root, true) }?.letter
+            ?: stateFlow.value.quickAccess.firstOrNull { it.id.equals(root, true) }?.label
+            ?: root.replaceFirstChar { c -> c.uppercase() }
+        stateFlow.update {
+            it.copy(
+                isRefreshing = true,
+                protectedFolderMessage = null,
+                statusLine = "Loading $rootTitle...",
+            )
+        }
         ioExec.execute {
             runCatching {
                 HybridClient.listPcFiles(this, cfg, root, relPath)
@@ -325,16 +423,82 @@ class PcFilesActivity : AppCompatActivity() {
                             isRefreshing = false,
                             routeLabel = route,
                             rawEntries = entries,
+                            protectedFolderMessage = null,
                             statusLine = "${entries.size} item(s) · via $route",
                         )
                     }
                 }
             }.onFailure { err ->
                 mainHandler.post {
-                    stateFlow.update {
-                        it.copy(isRefreshing = false, statusLine = "Error: ${err.message}")
+                    if (err is ProtectedFolderException) {
+                        stateFlow.update {
+                            it.copy(
+                                isRefreshing = false,
+                                rawEntries = emptyList(),
+                                protectedFolderMessage = err.message ?: "Protected system folder — Windows denied access.",
+                                statusLine = "Protected system folder",
+                            )
+                        }
+                    } else {
+                        stateFlow.update {
+                            it.copy(
+                                isRefreshing = false,
+                                protectedFolderMessage = null,
+                                statusLine = "Error: ${err.message}",
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    private fun uploadUrisToCurrentFolder(uris: List<android.net.Uri>) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        val root = stateFlow.value.root
+        val curPath = stateFlow.value.currentPath
+        if (root == "this_pc") {
+            Toast.makeText(this, "Open a drive or folder first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        ioExec.execute {
+            var okCount = 0
+            var lastErr: String? = null
+            for ((idx, uri) in uris.withIndex()) {
+                val (fileName, _) = HybridClient.resolveUriMeta(this, uri)
+                mainHandler.post {
+                    stateFlow.update {
+                        it.copy(
+                            uploadingLabel = "Uploading ${idx + 1}/${uris.size}: $fileName",
+                            uploadProgress = 0f,
+                        )
+                    }
+                }
+                runCatching {
+                    HybridClient.uploadUriToPcFolder(this, cfg, root, curPath, uri) { done, total, _ ->
+                        val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                        mainHandler.post {
+                            stateFlow.update { it.copy(uploadProgress = frac) }
+                        }
+                    }
+                }.onSuccess {
+                    okCount++
+                }.onFailure { err ->
+                    lastErr = err.message ?: "Upload failed"
+                }
+            }
+            mainHandler.post {
+                stateFlow.update { it.copy(uploadingLabel = null, uploadProgress = null) }
+                if (okCount == uris.size) {
+                    Toast.makeText(this, "Uploaded $okCount file(s) ✓", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Uploaded $okCount/${uris.size}: ${lastErr ?: "error"}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                loadDirectory()
             }
         }
     }
@@ -849,8 +1013,10 @@ private fun PcFilesComposeScreen(
     state: PcFilesUiState,
     onBack: () -> Unit,
     onSwitchRoot: (String) -> Unit,
+    onNavigateBreadcrumb: (String, String) -> Unit,
     onGoUp: () -> Unit,
     onRefresh: () -> Unit,
+    onUploadHere: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSortChange: (String) -> Unit,
     onEntryClick: (PcFileEntry) -> Unit,
@@ -887,11 +1053,16 @@ private fun PcFilesComposeScreen(
         }
     }
 
-    BackHandler(enabled = state.preview != null || state.selectedPaths.isNotEmpty()) {
-        if (state.preview != null) {
-            onDismissPreview()
-        } else {
-            onClearSelection()
+    val isThisPc = state.root == "this_pc"
+    val breadcrumbs = remember(state.root, state.currentPath, state.drives, state.quickAccess) {
+        ThisPcParser.buildBreadcrumbs(state.root, state.currentPath, state.drives, state.quickAccess)
+    }
+
+    BackHandler(enabled = state.preview != null || state.selectedPaths.isNotEmpty() || !isThisPc) {
+        when {
+            state.preview != null -> onDismissPreview()
+            state.selectedPaths.isNotEmpty() -> onClearSelection()
+            else -> onGoUp()
         }
     }
 
@@ -945,20 +1116,26 @@ private fun PcFilesComposeScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (state.currentPath.isNotEmpty()) {
+                    if (!isThisPc) {
                         NensIconButton(
                             icon = Icons.Rounded.ArrowUpward,
                             contentDescription = "Up",
                             tint = NensColors.AccentCyan,
                             onClick = onGoUp,
                         )
+                        NensIconButton(
+                            icon = Icons.Rounded.UploadFile,
+                            contentDescription = "Upload here",
+                            tint = NensColors.AccentEmerald,
+                            onClick = onUploadHere,
+                        )
+                        NensIconButton(
+                            icon = Icons.Rounded.CreateNewFolder,
+                            contentDescription = "New Folder",
+                            tint = NensColors.AccentCyan,
+                            onClick = { showNewFolderDialog = true },
+                        )
                     }
-                    NensIconButton(
-                        icon = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "New Folder",
-                        tint = NensColors.AccentEmerald,
-                        onClick = { showNewFolderDialog = true },
-                    )
                     NensIconButton(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = "Refresh",
@@ -969,84 +1146,131 @@ private fun PcFilesComposeScreen(
             }
 
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                NensPillChip(
-                    label = "Downloads",
-                    selected = state.root == "downloads",
-                    onClick = { onSwitchRoot("downloads") },
-                )
-                NensPillChip(
-                    label = "Desktop",
-                    selected = state.root == "desktop",
-                    onClick = { onSwitchRoot("desktop") },
-                )
-                val rootLabel = if (state.root == "desktop") "Desktop" else "Downloads"
-                val crumb = if (state.currentPath.isBlank()) "/$rootLabel" else "/$rootLabel/${state.currentPath}"
-                Text(
-                    text = crumb,
-                    color = NensColors.TextMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = NensColors.CardSurface,
-                border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+            // Clickable OLED Breadcrumb Navigation (This PC > D: > Folder > ...)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = NensColors.TextMuted,
-                        modifier = Modifier.size(18.dp),
+                breadcrumbs.forEachIndexed { idx, crumb ->
+                    val isLast = idx == breadcrumbs.lastIndex
+                    NensPillChip(
+                        label = crumb.label,
+                        selected = isLast,
+                        accent = if (idx == 0) NensColors.AccentCyan else NensColors.AccentEmerald,
+                        onClick = { onNavigateBreadcrumb(crumb.root, crumb.relPath) },
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (state.searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search files by name or extension...",
-                                color = NensColors.TextMuted,
-                                fontSize = 13.sp,
-                            )
-                        }
-                        BasicTextField(
-                            value = state.searchQuery,
-                            onValueChange = onSearchChange,
-                            singleLine = true,
-                            textStyle = TextStyle(color = NensColors.TextPrimary, fontSize = 13.sp),
-                            cursorBrush = SolidColor(NensColors.AccentCyan),
-                            modifier = Modifier.fillMaxWidth(),
+                    if (!isLast) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = NensColors.TextMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NensPillChip(
-                    label = "Newest",
-                    selected = state.sortMode == "newest",
-                    onClick = { onSortChange("newest") },
-                )
-                NensPillChip(
-                    label = "Name",
-                    selected = state.sortMode == "name",
-                    onClick = { onSortChange("name") },
-                )
-                NensPillChip(
-                    label = "Size",
-                    selected = state.sortMode == "size",
-                    onClick = { onSortChange("size") },
-                )
+            if (state.uploadingLabel != null) {
+                Spacer(Modifier.height(8.dp))
+                NensCard(
+                    containerColor = NensColors.CardSurfaceHi,
+                    cornerRadius = 16.dp,
+                    borderColor = NensColors.AccentEmerald.copy(alpha = 0.28f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = state.uploadingLabel,
+                        color = NensColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    val prog = state.uploadProgress
+                    if (prog != null) {
+                        LinearProgressIndicator(
+                            progress = { prog },
+                            color = NensColors.AccentEmerald,
+                            trackColor = NensColors.CardPressed,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = NensColors.AccentEmerald,
+                            trackColor = NensColors.CardPressed,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                    }
+                }
+            }
+
+            if (!isThisPc) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = NensColors.CardSurface,
+                    border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = NensColors.TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (state.searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search files by name or extension...",
+                                    color = NensColors.TextMuted,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            BasicTextField(
+                                value = state.searchQuery,
+                                onValueChange = onSearchChange,
+                                singleLine = true,
+                                textStyle = TextStyle(color = NensColors.TextPrimary, fontSize = 13.sp),
+                                cursorBrush = SolidColor(NensColors.AccentCyan),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NensPillChip(
+                        label = "Newest",
+                        selected = state.sortMode == "newest",
+                        onClick = { onSortChange("newest") },
+                    )
+                    NensPillChip(
+                        label = "Name",
+                        selected = state.sortMode == "name",
+                        onClick = { onSortChange("name") },
+                    )
+                    NensPillChip(
+                        label = "Size",
+                        selected = state.sortMode == "size",
+                        onClick = { onSortChange("size") },
+                    )
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1055,54 +1279,127 @@ private fun PcFilesComposeScreen(
                 onRefresh = onRefresh,
                 modifier = Modifier.weight(1f),
             ) {
-                if (state.isRefreshing && state.rawEntries.isEmpty()) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 18.dp),
-                    ) {
-                        items(7) {
-                            NensShimmerBox(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(70.dp),
-                                cornerRadius = 18.dp,
+                when {
+                    isThisPc -> {
+                        ThisPcEntryContent(
+                            isRefreshing = state.isRefreshing,
+                            drives = state.drives,
+                            quickAccess = state.quickAccess,
+                            onOpenRoot = onSwitchRoot,
+                        )
+                    }
+                    state.protectedFolderMessage != null -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            NensCard(
+                                containerColor = NensColors.CardSurface,
+                                cornerRadius = 24.dp,
+                                borderColor = NensColors.AccentAmber.copy(alpha = 0.30f),
+                                contentPadding = PaddingValues(20.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(NensColors.AccentAmber.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = NensColors.AccentAmber,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Protected system folder",
+                                            color = NensColors.TextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = state.protectedFolderMessage,
+                                            color = NensColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Button(
+                                    onClick = onGoUp,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = NensColors.CardSurfaceHi,
+                                        contentColor = NensColors.AccentCyan,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Go Back", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                    state.isRefreshing && state.rawEntries.isEmpty() -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 18.dp),
+                        ) {
+                            items(7) {
+                                NensShimmerBox(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(70.dp),
+                                    cornerRadius = 18.dp,
+                                )
+                            }
+                        }
+                    }
+                    visibleEntries.isEmpty() && !state.isRefreshing -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (state.searchQuery.isNotBlank()) "No matching files." else "Folder is empty.",
+                                color = NensColors.TextSecondary,
+                                fontSize = 14.sp,
                             )
                         }
                     }
-                } else if (visibleEntries.isEmpty() && !state.isRefreshing) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (state.searchQuery.isNotBlank()) "No matching files." else "Folder is empty.",
-                            color = NensColors.TextSecondary,
-                            fontSize = 14.sp,
-                        )
-                    }
-                } else {
-                    val multiMode = state.selectedPaths.isNotEmpty()
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = if (multiMode) 90.dp else 18.dp),
-                    ) {
-                        items(
-                            items = visibleEntries,
-                            key = { "${state.root}:${it.relPath}" },
-                        ) { entry ->
-                            PcFileRowCard(
-                                root = state.root,
-                                entry = entry,
-                                multiSelectMode = multiMode,
-                                isSelected = entry.relPath in state.selectedPaths,
-                                modifier = Modifier.animateItem(),
-                                loadThumb = loadThumb,
-                                onClick = { onEntryClick(entry) },
-                                onLongClick = { onToggleSelect(entry) },
-                                onDownloadClick = { onDirectDownload(entry) },
-                                onOpenOnPc = { onOpenOnPc(entry) },
-                                onRename = { renameTarget = entry },
-                                onDelete = { deleteTarget = entry },
-                            )
+                    else -> {
+                        val multiMode = state.selectedPaths.isNotEmpty()
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = if (multiMode) 90.dp else 18.dp),
+                        ) {
+                            items(
+                                items = visibleEntries,
+                                key = { "${state.root}:${it.relPath}" },
+                            ) { entry ->
+                                PcFileRowCard(
+                                    root = state.root,
+                                    entry = entry,
+                                    multiSelectMode = multiMode,
+                                    isSelected = entry.relPath in state.selectedPaths,
+                                    modifier = Modifier.animateItem(),
+                                    loadThumb = loadThumb,
+                                    onClick = { onEntryClick(entry) },
+                                    onLongClick = { onToggleSelect(entry) },
+                                    onDownloadClick = { onDirectDownload(entry) },
+                                    onOpenOnPc = { onOpenOnPc(entry) },
+                                    onRename = { renameTarget = entry },
+                                    onDelete = { deleteTarget = entry },
+                                )
+                            }
                         }
                     }
                 }
@@ -1179,9 +1476,10 @@ private fun PcFilesComposeScreen(
         }
 
         if (showNewFolderDialog) {
+            val activeLabel = breadcrumbs.drop(1).joinToString("/") { it.label }.ifBlank { state.root }
             PcFileNameInputDialog(
                 title = "New Folder",
-                subtitle = "Create inside /${if (state.root == "desktop") "Desktop" else "Downloads"}${if (state.currentPath.isNotBlank()) "/${state.currentPath}" else ""}",
+                subtitle = "Create inside $activeLabel",
                 initialValue = "",
                 placeholder = "Folder name",
                 confirmLabel = "Create",
@@ -1228,6 +1526,257 @@ private fun PcFilesComposeScreen(
                 onConfirm = onBatchDelete,
                 onDismiss = { confirmBatchDelete = false },
             )
+        }
+    }
+}
+
+@Composable
+private fun ThisPcEntryContent(
+    isRefreshing: Boolean,
+    drives: List<LogicalDriveInfo>,
+    quickAccess: List<QuickAccessShortcut>,
+    onOpenRoot: (String) -> Unit,
+) {
+    if (isRefreshing && drives.isEmpty() && quickAccess.isEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            items(4) {
+                NensShimmerBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(82.dp),
+                    cornerRadius = 20.dp,
+                )
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
+    ) {
+        item(key = "drives_hdr") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 2.dp, start = 2.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Computer,
+                    contentDescription = null,
+                    tint = NensColors.AccentCyan,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Drives & Partitions",
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        if (drives.isEmpty()) {
+            item(key = "drives_empty") {
+                NensCard(
+                    containerColor = NensColors.CardSurface,
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(16.dp),
+                ) {
+                    Text(
+                        text = "Update Nens on Windows to v1.7.0+ to browse all mounted drives. Quick Access folders remain available below.",
+                        color = NensColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+            }
+        } else {
+            items(drives, key = { it.rootId }) { drive ->
+                val frac = drive.usedFraction()
+                val barColor = when {
+                    frac >= 0.92f -> NensColors.AccentRose
+                    frac >= 0.80f -> NensColors.AccentAmber
+                    else -> NensColors.AccentCyan
+                }
+                val icon = when (drive.driveType.lowercase(Locale.US)) {
+                    "removable" -> Icons.Rounded.Usb
+                    "network" -> Icons.Rounded.CloudQueue
+                    "cdrom" -> Icons.Rounded.Album
+                    else -> Icons.Rounded.Storage
+                }
+                val rowInt = remember(drive.rootId) { MutableInteractionSource() }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = NensColors.CardSurface,
+                    border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nensTactilePress(rowInt, pressedScale = 0.98f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(
+                            interactionSource = rowInt,
+                            indication = null,
+                            onClick = { onOpenRoot(drive.rootId) },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(barColor.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = drive.label,
+                                tint = barColor,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${drive.label} (${drive.letter})",
+                                    color = NensColors.TextPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = drive.driveType.replaceFirstChar { it.uppercaseChar() },
+                                    color = barColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            if (drive.totalBytes > 0L) {
+                                Spacer(Modifier.height(7.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(NensColors.CardPressed),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(frac.coerceAtLeast(0.02f))
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(barColor),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = drive.storageSummary(),
+                                style = TabularStyle,
+                                color = NensColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (quickAccess.isNotEmpty()) {
+            item(key = "qa_hdr") {
+                Text(
+                    text = "Quick Access",
+                    color = NensColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                )
+            }
+            val rows = quickAccess.chunked(2)
+            items(rows.size, key = { "qa_row_$it" }) { rowIdx ->
+                val pair = rows[rowIdx]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    pair.forEach { sc ->
+                        val (qIcon, qAccent) = when (sc.id.lowercase(Locale.US)) {
+                            "desktop" -> Icons.Rounded.Computer to NensColors.AccentCyan
+                            "downloads" -> Icons.Rounded.Download to NensColors.AccentEmerald
+                            "documents" -> Icons.Rounded.Description to NensColors.AccentAmber
+                            "pictures" -> Icons.Rounded.PhotoLibrary to NensColors.AccentViolet
+                            "user_profile" -> Icons.Rounded.Person to NensColors.AccentRose
+                            else -> Icons.Rounded.FolderShared to NensColors.AccentCyan
+                        }
+                        val qInt = remember(sc.id) { MutableInteractionSource() }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = NensColors.CardSurface,
+                            border = BorderStroke(0.5.dp, NensColors.HairlineRim),
+                            modifier = Modifier
+                                .weight(1f)
+                                .nensTactilePress(qInt, enabled = sc.exists, pressedScale = 0.96f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable(
+                                    enabled = sc.exists,
+                                    interactionSource = qInt,
+                                    indication = null,
+                                    onClick = { onOpenRoot(sc.id) },
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(qAccent.copy(alpha = if (sc.exists) 0.15f else 0.06f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = qIcon,
+                                        contentDescription = sc.label,
+                                        tint = if (sc.exists) qAccent else NensColors.TextMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Text(
+                                    text = sc.label,
+                                    color = if (sc.exists) NensColors.TextPrimary else NensColors.TextMuted,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
 }

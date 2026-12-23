@@ -130,9 +130,25 @@ class MainActivity : AppCompatActivity() {
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            refreshStateFromPrefs()
-            MyNotchReceiverService.latestFocusStatus?.let { fs ->
-                uiState.update { it.copy(focusStatus = fs) }
+            when (intent?.action) {
+                MyNotchReceiverService.ACTION_TRANSPORT_CHANGED -> {
+                    val wsConnected = intent.getBooleanExtra(MyNotchReceiverService.EXTRA_WS_CONNECTED, false)
+                    val routeLbl = intent.getStringExtra(MyNotchReceiverService.EXTRA_ROUTE_LABEL).orEmpty()
+                    val reconn = intent.getBooleanExtra(MyNotchReceiverService.EXTRA_RECONNECTING, false)
+                    uiState.update { cur ->
+                        cur.copy(
+                            reconnecting = reconn,
+                            isOnline = if (wsConnected) true else cur.isOnline,
+                            routeLabel = if (wsConnected && routeLbl.isNotBlank()) "Connected · $routeLbl" else cur.routeLabel,
+                        )
+                    }
+                }
+                else -> {
+                    refreshStateFromPrefs()
+                    MyNotchReceiverService.latestFocusStatus?.let { fs ->
+                        uiState.update { it.copy(focusStatus = fs) }
+                    }
+                }
             }
         }
     }
@@ -279,6 +295,7 @@ class MainActivity : AppCompatActivity() {
                                 onOpenNotes = { startActivityWithNensTransition(Intent(this@MainActivity, NotesActivity::class.java)) },
                                 onFocusToggleTimer = { sendQuickFocusAction(JSONObject().put("action", "toggle_timer")) },
                                 onFocusToggleDnd = { sendQuickFocusAction(JSONObject().put("action", "toggle_dnd")) },
+                                onFocusGuardAction = ::sendFocusGuardAction,
                                 onScanDocument = {
                                     startActivityWithNensTransition(Intent(this@MainActivity, ContinuityCameraActivity::class.java).putExtra("scan_doc", true))
                                 },
@@ -340,6 +357,9 @@ class MainActivity : AppCompatActivity() {
                                 onCancelShutdownTimer = ::cancelPcShutdownTimer,
                                 onQuickScreenshot = ::captureAndPreviewPcScreenshot,
                                 onOpenWebcam = { startActivityWithNensTransition(Intent(this@MainActivity, WirelessWebcamActivity::class.java)) },
+                                onFocusGuardAction = ::sendFocusGuardAction,
+                                onRecorderAction = ::sendRecorderAction,
+                                onTickerAction = ::sendTickerAction,
                             )
 
                             2 -> TrackpadScreen(
@@ -389,6 +409,7 @@ class MainActivity : AppCompatActivity() {
                                     refreshStateFromPrefs()
                                 },
                                 onOpenRouteSheet = { showRouteSheet = true },
+                                onReprobeRoute = { reprobeRouteNow(silent = false) },
                                 onToggleMediaNotification = { on ->
                                     Prefs.setMediaNotificationEnabled(this@MainActivity, on)
                                     if (!on) {
@@ -479,6 +500,7 @@ class MainActivity : AppCompatActivity() {
                             benchmarkResult = st.routeBenchmark,
                             benchmarkRunning = st.benchmarkRunning,
                             onRunBenchmark = ::runRouteBenchmark,
+                            onReprobeRoute = { reprobeRouteNow(silent = false) },
                             onSelectRoute = ::selectConnectionRoute,
                             onDismiss = { showRouteSheet = false },
                         )
@@ -502,6 +524,7 @@ class MainActivity : AppCompatActivity() {
         val filter = IntentFilter().apply {
             addAction(MyNotchReceiverService.ACTION_BROADCAST_STATE)
             addAction(MyNotchReceiverService.ACTION_FOCUS_SYNCED)
+            addAction(MyNotchReceiverService.ACTION_TRANSPORT_CHANGED)
         }
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         refreshStateFromPrefs()
@@ -523,6 +546,10 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStateFromPrefs()
         uiState.update { it.copy(pcAudioStreaming = PcAudioStreamPlayer.isStreaming()) }
+        if (Prefs.getPairedPc(this) != null) {
+            MyNotchReceiverService.activeInstance?.forceReconnectNow()
+            reprobeRouteNow(silent = true)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1655,10 +1682,20 @@ class MainActivity : AppCompatActivity() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 TransferQueueManager.onNetworkChanged(this@MainActivity)
+                mainHandler.post { uiState.update { it.copy(reconnecting = true) } }
+                MyNotchReceiverService.activeInstance?.forceReconnectNow()
                 scheduleMainReconnect()
             }
 
             override fun onLost(network: Network) {
+                mainHandler.post { uiState.update { it.copy(reconnecting = true) } }
+                MyNotchReceiverService.activeInstance?.forceReconnectNow()
+                scheduleMainReconnect()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                mainHandler.post { uiState.update { it.copy(reconnecting = true) } }
+                MyNotchReceiverService.activeInstance?.forceReconnectNow()
                 scheduleMainReconnect()
             }
 
@@ -1683,30 +1720,120 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleMainReconnect() {
         val gen = mainNetGen.incrementAndGet()
-        val delays = longArrayOf(450L, 2_000L, 5_000L)
+        val delays = longArrayOf(350L, 1_800L, 4_500L)
         fun attempt(idx: Int) {
             if (idx >= delays.size || mainNetGen.get() != gen) return
             mainHandler.postDelayed({
                 if (mainNetGen.get() != gen) return@postDelayed
                 val cfg = Prefs.getPairedPc(this) ?: return@postDelayed
                 ioExec.execute {
+                    val winner = runCatching {
+                        HybridClient.fastParallelHealthProbe(this, cfg).first
+                    }.getOrNull()
+                    val refreshed = Prefs.getPairedPc(this) ?: cfg
                     val ok = runCatching {
-                        HybridClient.sendHello(this, cfg, isPair = false)
-                        HybridClient.fetchPcRemoteStatus(this, cfg)
+                        HybridClient.sendHello(this, refreshed, isPair = false)
+                        HybridClient.fetchPcRemoteStatus(this, refreshed)
                     }.isSuccess
                     mainHandler.post {
                         if (mainNetGen.get() != gen) return@post
-                        if (ok) {
-        refreshStateFromPrefs()
+                        if (ok || winner != null) {
+                            uiState.update { it.copy(reconnecting = false) }
+                            refreshStateFromPrefs()
                             refreshRemoteStatus()
                         } else {
-                            attempt(idx + 1)
+                            if (idx == delays.lastIndex) {
+                                uiState.update { it.copy(reconnecting = false) }
+                            } else {
+                                attempt(idx + 1)
+                            }
                         }
                     }
                 }
             }, delays[idx])
         }
         attempt(0)
+    }
+
+    private fun reprobeRouteNow(silent: Boolean) {
+        val cfg = Prefs.getPairedPc(this) ?: run {
+            if (!silent) toast("Pair your PC first")
+            return
+        }
+        uiState.update { it.copy(routeProbing = true, reconnecting = !silent || it.reconnecting) }
+        ioExec.execute {
+            HybridClient.clearRouteCache()
+            val (winner, _) = runCatching {
+                HybridClient.fastParallelHealthProbe(this, cfg)
+            }.getOrDefault(null to emptyList())
+            val refreshed = Prefs.getPairedPc(this) ?: cfg
+            val statusRes = runCatching {
+                HybridClient.sendHello(this, refreshed, isPair = false)
+                HybridClient.fetchPcRemoteStatus(this, refreshed)
+            }
+            mainHandler.post {
+                uiState.update { it.copy(routeProbing = false, reconnecting = false) }
+                statusRes.onSuccess { st ->
+                    MyNotchReceiverService.activeInstance?.forceReconnectNow()
+                    refreshStateFromPrefs()
+                    uiState.update {
+                        it.copy(
+                            isOnline = true,
+                            remoteStatus = st,
+                            routeLabel = "Connected · ${st.routeLabel}",
+                            routeRecommendation = null,
+                        )
+                    }
+                    if (!silent) toast("Connected via ${st.routeLabel} (${st.latencyMs}ms) ✓")
+                }.onFailure { err ->
+                    refreshStateFromPrefs()
+                    if (!silent) {
+                        val msg = winner?.let { "${it.route.pillLabel} healthy but auth failed" } ?: (err.message ?: "Unreachable")
+                        toast("Re-probe failed: $msg")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendFocusGuardAction(action: String) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.sendFocusGuardAction(this, cfg, action) }
+                .onSuccess {
+                    mainHandler.post {
+                        if (action == "snooze_5m") toast("Focus Guard snoozed 5m ✓")
+                        mainHandler.postDelayed({ refreshRemoteStatus() }, 200L)
+                    }
+                }
+                .onFailure { err -> mainHandler.post { toast("Focus Guard failed: ${err.message}") } }
+        }
+    }
+
+    private fun sendRecorderAction(action: String) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.sendRecorderAction(this, cfg, action) }
+                .onSuccess {
+                    mainHandler.post {
+                        mainHandler.postDelayed({ refreshRemoteStatus() }, 250L)
+                    }
+                }
+                .onFailure { err -> mainHandler.post { toast("Recorder failed: ${err.message}") } }
+        }
+    }
+
+    private fun sendTickerAction(action: String) {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.sendTickerAction(this, cfg, action) }
+                .onSuccess {
+                    mainHandler.post {
+                        mainHandler.postDelayed({ refreshRemoteStatus() }, 450L)
+                    }
+                }
+                .onFailure { err -> mainHandler.post { toast("Live Ticker failed: ${err.message}") } }
+        }
     }
 
     private fun runRouteBenchmark() {

@@ -86,6 +86,7 @@ fun SettingsScreen(
     onCopyReadLogsCmd: () -> Unit,
     onToggleStrictEncryption: (Boolean) -> Unit,
     onOpenRouteSheet: () -> Unit,
+    onReprobeRoute: () -> Unit = {},
     onToggleMediaNotification: (Boolean) -> Unit,
     onSwitchPc: (PairedPcConfig) -> Unit,
     onRemovePc: (PairedPcConfig) -> Unit,
@@ -362,6 +363,40 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val liveStatus = com.mynotch.companion.MultiTransportEngine.formatTransportPillLabel(
+                        isPaired = paired,
+                        isOnline = state.isOnline,
+                        reconnecting = state.reconnecting,
+                        routeLabel = state.routeLabel,
+                        encV2Active = state.encV2Active,
+                        strictEncryption = sets.strictEncryption,
+                    )
+                    Text(
+                        text = "Active: $liveStatus",
+                        color = when {
+                            state.reconnecting -> NensColors.AccentAmber
+                            state.isOnline -> NensColors.AccentEmerald
+                            else -> NensColors.TextSecondary
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    NensPillChip(
+                        label = if (state.routeProbing || state.reconnecting) "Probing..." else "Re-probe Route",
+                        selected = state.routeProbing || state.reconnecting,
+                        accent = NensColors.AccentCyan,
+                        onClick = onReprobeRoute,
+                    )
                 }
 
                 SettingsSwitchRow(

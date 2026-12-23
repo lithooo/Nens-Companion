@@ -32,8 +32,8 @@ android {
         applicationId = "com.mynotch.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "5.4.0"
+        versionCode = 17
+        versionName = "5.5.0"
     }
 
     buildFeatures {
@@ -97,4 +97,5 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.1")
     implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

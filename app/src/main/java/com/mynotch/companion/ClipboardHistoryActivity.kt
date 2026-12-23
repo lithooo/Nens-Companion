@@ -1,8 +1,16 @@
 package com.mynotch.companion
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,9 +42,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
@@ -56,21 +67,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.mynotch.companion.ui.components.NensCard
+import com.mynotch.companion.ui.components.NensPillChip
 import com.mynotch.companion.ui.theme.NensColors
-import androidx.compose.ui.res.stringResource
-import com.mynotch.companion.R
 import com.mynotch.companion.ui.theme.NensTheme
 import com.mynotch.companion.ui.theme.TabularStyle
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +100,9 @@ private data class ClipboardUiState(
     val statusLine: String = "Fetching PC clipboard history...",
     val isRefreshing: Boolean = false,
     val query: String = "",
+    val latest: RemoteClipboardLatest? = null,
+    val latestImageBytes: ByteArray? = null,
+    val latestImageBitmap: Bitmap? = null,
     val items: List<RemoteClipboardItem> = emptyList(),
     val pinnedSnippets: List<PinnedSnippet> = emptyList(),
 )
@@ -92,6 +112,12 @@ class ClipboardHistoryActivity : AppCompatActivity() {
     private val ioExec = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateFlow = MutableStateFlow(ClipboardUiState())
+
+    private val clipboardPushReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            loadHistory()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -119,6 +145,9 @@ class ClipboardHistoryActivity : AppCompatActivity() {
                     onQueryChange = { q -> stateFlow.update { it.copy(query = q) } },
                     onCopyItem = ::copyItemToPhoneClipboard,
                     onCopyText = ::copyTextToPhoneClipboard,
+                    onCopyLatestImage = ::copyLatestImageToClipboard,
+                    onSaveLatestImage = ::saveLatestImageToDownloads,
+                    onUndoPcClipboard = ::undoPcClipboard,
                     onAddSnippet = ::addAndPinSnippet,
                     onPushSnippetToPc = ::pushPinnedSnippetToPc,
                     onRemoveSnippet = ::removePinnedSnippet,
@@ -127,6 +156,17 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         }
 
         loadHistory()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(MyNotchReceiverService.ACTION_CLIPBOARD_UPDATED)
+        ContextCompat.registerReceiver(this, clipboardPushReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(clipboardPushReceiver) }
+        super.onStop()
     }
 
     override fun finish() {
@@ -144,14 +184,25 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         stateFlow.update { it.copy(isRefreshing = true) }
         ioExec.execute {
             runCatching {
-                HybridClient.fetchPcClipboardHistory(this, cfg)
-            }.onSuccess { items ->
+                val items = HybridClient.fetchPcClipboardHistory(this, cfg)
+                val latest = runCatching { HybridClient.fetchLatestClipboard(this, cfg) }.getOrNull()
+                val imgBytes = if (latest?.hasImage == true) {
+                    runCatching { HybridClient.fetchLatestClipboardImage(this, cfg, latest.id) }.getOrNull()
+                } else null
+                val imgBmp = imgBytes?.let { b ->
+                    runCatching { BitmapFactory.decodeByteArray(b, 0, b.size) }.getOrNull()
+                }
+                Triple(items, latest, imgBytes to imgBmp)
+            }.onSuccess { (items, latest, imgPair) ->
                 val merged = Prefs.mergeRemotePinnedSnippets(this, items)
                 mainHandler.post {
                     stateFlow.update {
                         it.copy(
                             isRefreshing = false,
                             items = items,
+                            latest = latest,
+                            latestImageBytes = imgPair.first,
+                            latestImageBitmap = imgPair.second,
                             pinnedSnippets = merged,
                             statusLine = "${cfg.pcName} · ${items.size} recent item(s)",
                         )
@@ -187,6 +238,66 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Nens PC Clipboard", txt))
         Toast.makeText(this, "Copied to phone clipboard ✓", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyLatestImageToClipboard() {
+        val bytes = stateFlow.value.latestImageBytes ?: return
+        val clipDir = File(cacheDir, "clipboard_images").apply { mkdirs() }
+        val file = File(clipDir, "pc_latest_${System.currentTimeMillis()}.png")
+        file.writeBytes(bytes)
+        val fpUri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrNull() ?: return
+        val hash = ClipboardSyncHelper.sha256Bytes(bytes)
+        Prefs.recordPcClipReceived(this, hash, isImage = true)
+        Prefs.setLastSyncedClipHash(this, hash)
+        MyNotchReceiverService.activeInstance?.markLocalPcClipInjected()
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData(ClipDescription("Nens PC Screenshot", arrayOf("image/png")), ClipData.Item(fpUri)))
+        Toast.makeText(this, "Screenshot copied to clipboard ✓", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun saveLatestImageToDownloads() {
+        val bytes = stateFlow.value.latestImageBytes ?: return
+        val id = stateFlow.value.latest?.id?.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
+        ioExec.execute {
+            runCatching {
+                MediaStoreSaver.saveStreamToDownloadsMyNotch(
+                    this,
+                    "pc_clipboard_$id.png",
+                    bytes.size.toLong(),
+                ) { out ->
+                    out.write(bytes)
+                    bytes.size.toLong()
+                }
+            }.onSuccess {
+                mainHandler.post {
+                    Toast.makeText(this, "Saved to Download/Nens ✓", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    Toast.makeText(this, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun undoPcClipboard() {
+        val cfg = Prefs.getPairedPc(this) ?: return
+        ioExec.execute {
+            runCatching { HybridClient.sendClipboardUndo(this, cfg) }
+                .onSuccess { route ->
+                    mainHandler.post {
+                        Toast.makeText(this, "Undid PC clipboard ($route) ✓", Toast.LENGTH_SHORT).show()
+                        loadHistory()
+                    }
+                }
+                .onFailure { err ->
+                    mainHandler.post {
+                        Toast.makeText(this, "Undo failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+        }
     }
 
     private fun addAndPinSnippet(txt: String) {
@@ -226,6 +337,9 @@ private fun ClipboardHistoryComposeScreen(
     onQueryChange: (String) -> Unit,
     onCopyItem: (RemoteClipboardItem) -> Unit,
     onCopyText: (String) -> Unit,
+    onCopyLatestImage: () -> Unit,
+    onSaveLatestImage: () -> Unit,
+    onUndoPcClipboard: () -> Unit,
     onAddSnippet: (String) -> Unit,
     onPushSnippetToPc: (PinnedSnippet) -> Unit,
     onRemoveSnippet: (PinnedSnippet) -> Unit,
@@ -381,6 +495,100 @@ private fun ClipboardHistoryComposeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 20.dp),
                 ) {
+                    val latest = state.latest
+                    if (latest != null && state.query.isBlank() && (latest.hasImage || latest.text.isNotBlank() || latest.preview.isNotBlank())) {
+                        item(key = "latest_pc_clipboard_hero") {
+                            NensCard(
+                                containerColor = NensColors.CardSurfaceHi,
+                                cornerRadius = 22.dp,
+                                borderColor = NensColors.AccentCyan.copy(alpha = 0.28f),
+                                contentPadding = PaddingValues(14.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (latest.hasImage) "LATEST SCREENSHOT ON PC" else "LATEST ON PC",
+                                        color = NensColors.AccentCyan,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    if (latest.hasImage && latest.imageWidth > 0 && latest.imageHeight > 0) {
+                                        Text(
+                                            text = "${latest.imageWidth}×${latest.imageHeight}",
+                                            style = TabularStyle,
+                                            color = NensColors.TextMuted,
+                                            fontSize = 11.sp,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                if (latest.hasImage && state.latestImageBitmap != null) {
+                                    Image(
+                                        bitmap = state.latestImageBitmap.asImageBitmap(),
+                                        contentDescription = "Latest PC Clipboard Image",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(180.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(NensColors.OledBlack),
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        NensPillChip(
+                                            label = "Copy Image",
+                                            selected = true,
+                                            accent = NensColors.AccentCyan,
+                                            onClick = onCopyLatestImage,
+                                        )
+                                        NensPillChip(
+                                            label = "Save",
+                                            selected = false,
+                                            accent = NensColors.AccentEmerald,
+                                            onClick = onSaveLatestImage,
+                                        )
+                                        if (latest.canUndo) {
+                                            NensPillChip(
+                                                label = "Undo PC",
+                                                selected = false,
+                                                accent = NensColors.AccentAmber,
+                                                onClick = onUndoPcClipboard,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = latest.text.ifBlank { latest.preview },
+                                        color = NensColors.TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp,
+                                        maxLines = 5,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        NensPillChip(
+                                            label = "Copy",
+                                            selected = true,
+                                            accent = NensColors.AccentCyan,
+                                            onClick = { onCopyText(latest.text.ifBlank { latest.preview }) },
+                                        )
+                                        if (latest.canUndo) {
+                                            NensPillChip(
+                                                label = "Undo PC",
+                                                selected = false,
+                                                accent = NensColors.AccentAmber,
+                                                onClick = onUndoPcClipboard,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (state.pinnedSnippets.isNotEmpty() && state.query.isBlank()) {
                         item(key = "snippets_hdr") {
                             Text(

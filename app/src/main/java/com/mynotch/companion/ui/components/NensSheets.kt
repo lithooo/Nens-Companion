@@ -256,6 +256,7 @@ fun ObsidianRouteSwitcherSheet(
     benchmarkResult: RouteBenchmarkResult? = null,
     benchmarkRunning: Boolean = false,
     onRunBenchmark: () -> Unit = {},
+    onReprobeRoute: () -> Unit = {},
     onSelectRoute: (ConnectionRoutePref) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -301,6 +302,19 @@ fun ObsidianRouteSwitcherSheet(
                         strokeWidth = 2.dp,
                         color = NensColors.AccentCyan,
                     )
+                } else {
+                    OutlinedButton(
+                        onClick = onReprobeRoute,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Re-probe",
+                            color = NensColors.AccentCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 

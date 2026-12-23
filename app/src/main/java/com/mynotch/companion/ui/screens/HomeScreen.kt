@@ -139,6 +139,7 @@ fun HomeScreen(
     onOpenNotes: () -> Unit,
     onFocusToggleTimer: () -> Unit,
     onFocusToggleDnd: () -> Unit,
+    onFocusGuardAction: (String) -> Unit = {},
     onScanDocument: () -> Unit,
     onOpenVoiceMemo: () -> Unit,
     onSendFiles: () -> Unit,
@@ -253,6 +254,7 @@ fun HomeScreen(
                             routeLabel = state.routeLabel,
                             encV2Active = state.encV2Active,
                             strictEncryption = state.settings.strictEncryption,
+                            reconnecting = state.reconnecting,
                         )
                         NensIconButton(
                             icon = Icons.Rounded.QrCodeScanner,
@@ -531,32 +533,66 @@ fun HomeScreen(
                             }
 
                             if (st?.hasBattery == true) {
-                                val batColor = if (!st.batteryCharging && st.batteryPct < 20) {
-                                    NensColors.AccentRose
-                                } else {
-                                    NensColors.AccentEmerald
+                                val bh = st.batteryHealth
+                                val batPct = bh?.percent ?: st.batteryPct
+                                val batChg = bh?.isCharging ?: st.batteryCharging
+                                val batColor = when {
+                                    bh?.activeAlert != null -> NensColors.AccentAmber
+                                    !batChg && batPct <= 20 -> NensColors.AccentRose
+                                    batChg && batPct >= 80 && bh?.alert80Enabled == true -> NensColors.AccentAmber
+                                    else -> NensColors.AccentEmerald
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = batColor.copy(alpha = 0.12f),
-                                    border = BorderStroke(0.5.dp, batColor.copy(alpha = 0.25f)),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                val wattsStr = bh?.watts?.takeIf { it > 0.1f }?.let {
+                                    String.format(Locale.US, "%.1fW", it)
+                                }
+                                val remStr = bh?.remainingMinutes?.takeIf { it > 0 }?.let { mins ->
+                                    if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins}m"
+                                }
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = batColor.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.5.dp, batColor.copy(alpha = 0.25f)),
                                     ) {
-                                        Icon(
-                                            imageVector = if (st.batteryCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
-                                            contentDescription = "PC Battery",
-                                            tint = batColor,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.width(3.dp))
-                                        OdometerText(
-                                            text = "${st.batteryPct}%",
-                                            color = batColor,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (batChg) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                                                contentDescription = "PC Battery",
+                                                tint = batColor,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            OdometerText(
+                                                text = "$batPct%",
+                                                color = batColor,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            if (wattsStr != null) {
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = wattsStr,
+                                                    style = TabularStyle,
+                                                    color = batColor.copy(alpha = 0.9f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (remStr != null || bh?.activeAlert != null) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                remStr?.let { "~$it" },
+                                                if (bh?.activeAlert != null) "Health Alert" else null,
+                                            ).joinToString(" · "),
+                                            style = TabularStyle,
+                                            color = if (bh?.activeAlert != null) NensColors.AccentAmber else NensColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
                                         )
                                     }
                                 }
@@ -734,6 +770,21 @@ fun HomeScreen(
                                 accent = NensColors.AccentEmerald,
                                 onClick = onFocusToggleDnd,
                             )
+                            val fg = st?.focusGuard
+                            if (fg != null && (fg.enabled || fg.activeNudge != null || fg.snoozed)) {
+                                NensPillChip(
+                                    label = when {
+                                        fg.snoozed -> "Snoozed"
+                                        fg.activeNudge != null -> "Snooze 5m"
+                                        else -> "Guard"
+                                    },
+                                    selected = fg.enabled && !fg.snoozed,
+                                    accent = if (fg.activeNudge != null) NensColors.AccentAmber else NensColors.AccentCyan,
+                                    onClick = {
+                                        onFocusGuardAction(if (fg.activeNudge != null) "snooze_5m" else "toggle")
+                                    },
+                                )
+                            }
                             val focusPlayInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),

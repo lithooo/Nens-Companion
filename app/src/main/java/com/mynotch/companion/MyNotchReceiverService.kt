@@ -58,6 +58,11 @@ class MyNotchReceiverService : Service() {
     companion object {
         const val ACTION_BROADCAST_STATE = "com.mynotch.companion.STATE_UPDATED"
         const val ACTION_FOCUS_SYNCED = "com.mynotch.companion.FOCUS_SYNCED"
+        const val ACTION_CLIPBOARD_UPDATED = "com.mynotch.companion.CLIPBOARD_UPDATED"
+        const val ACTION_TRANSPORT_CHANGED = "com.mynotch.companion.TRANSPORT_CHANGED"
+        const val EXTRA_WS_CONNECTED = "ws_connected"
+        const val EXTRA_ROUTE_LABEL = "route_label"
+        const val EXTRA_RECONNECTING = "reconnecting"
         const val ACTION_MEDIA_PREV = "com.mynotch.companion.MEDIA_PREV"
         const val ACTION_MEDIA_PLAY_PAUSE = "com.mynotch.companion.MEDIA_PLAY_PAUSE"
         const val ACTION_MEDIA_NEXT = "com.mynotch.companion.MEDIA_NEXT"
@@ -198,6 +203,15 @@ class MyNotchReceiverService : Service() {
     private var cachedAlbumArt: Bitmap? = null
     @Volatile
     private var dismissedTrackKey: String? = null
+    private var wsClient: NensWebSocketClient? = null
+    @Volatile
+    private var lastWsClipId: Long = -1L
+
+    fun forceReconnectNow() {
+        HybridClient.clearRouteCache()
+        wsClient?.forceReconnectNow()
+        scheduleIpSync()
+    }
 
     fun markLocalPcClipInjected() {
         lastPcClipInjectMs = System.currentTimeMillis()
@@ -270,6 +284,7 @@ class MyNotchReceiverService : Service() {
         registerBatteryWatcher()
         registerClipboardMonitors()
         registerScreenshotObserver()
+        startWebSocketClient()
         if (Prefs.getPairedPc(this) != null) {
             scheduleIpSync()
         }
@@ -341,6 +356,8 @@ class MyNotchReceiverService : Service() {
         }
         screenshotObserver?.let { obs -> runCatching { contentResolver.unregisterContentObserver(obs) } }
         screenshotSyncPending?.let { mainHandler.removeCallbacks(it) }
+        wsClient?.stop()
+        wsClient = null
         scheduler.shutdownNow()
         workerPool.shutdownNow()
         super.onDestroy()
@@ -792,6 +809,93 @@ class MyNotchReceiverService : Service() {
         }
     }
 
+    private fun startWebSocketClient() {
+        wsClient?.stop()
+        val client = NensWebSocketClient(
+            openEndpoint = { cfg -> HybridClient.openWebSocketEndpoint(this, cfg) },
+            onEvent = { type, payload ->
+                when (type) {
+                    "clipboard_updated" -> {
+                        val idHint = payload.optLong("id", -1L)
+                        workerPool.execute { pullLatestPcClipboardFromWs(idHint) }
+                    }
+                    "hello" -> {
+                        sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
+                    }
+                }
+            },
+            onConnectionStateChanged = { connected, routeLabel ->
+                if (connected) {
+                    Prefs.setLastRouteStatus(this, "Connected · $routeLabel")
+                }
+                sendBroadcast(
+                    Intent(ACTION_TRANSPORT_CHANGED)
+                        .setPackage(packageName)
+                        .putExtra(EXTRA_WS_CONNECTED, connected)
+                        .putExtra(EXTRA_ROUTE_LABEL, routeLabel)
+                        .putExtra(EXTRA_RECONNECTING, !connected && routeLabel.contains("Reconnect", true)),
+                )
+            },
+        )
+        wsClient = client
+        client.start { Prefs.getPairedPc(this) }
+    }
+
+    private fun pullLatestPcClipboardFromWs(idHint: Long) {
+        if (idHint > 0L && idHint == lastWsClipId) return
+        val cfg = Prefs.getPairedPc(this) ?: return
+        if (!Prefs.isAutoClipSyncEnabled(this)) {
+            sendBroadcast(Intent(ACTION_CLIPBOARD_UPDATED).setPackage(packageName))
+            return
+        }
+        val latest = runCatching { HybridClient.fetchLatestClipboard(this, cfg) }.getOrNull() ?: return
+        if (latest.id > 0L && latest.id == lastWsClipId) return
+        lastWsClipId = latest.id
+        if (latest.hasImage) {
+            val imgBytes = runCatching {
+                HybridClient.fetchLatestClipboardImage(this, cfg, latest.id)
+            }.getOrNull()
+            if (imgBytes != null && imgBytes.isNotEmpty()) {
+                val imgHash = ClipboardSyncHelper.sha256Bytes(imgBytes)
+                if (imgHash != Prefs.getLastSyncedClipHash(this)) {
+                    val clipDir = File(cacheDir, "clipboard_images").apply { mkdirs() }
+                    clipDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { runCatching { it.delete() } }
+                    val cacheFile = File(clipDir, "pc_clip_${latest.id.takeIf { it > 0L } ?: System.currentTimeMillis()}.png")
+                    cacheFile.writeBytes(imgBytes)
+                    val fpUri = runCatching {
+                        FileProvider.getUriForFile(this, "${packageName}.fileprovider", cacheFile)
+                    }.getOrNull()
+                    if (fpUri != null) {
+                        Prefs.recordPcClipReceived(this, imgHash, isImage = true)
+                        Prefs.setLastSyncedClipHash(this, imgHash)
+                        lastPcClipInjectMs = System.currentTimeMillis()
+                        mainHandler.post {
+                            runCatching {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val cd = ClipData(ClipDescription("PC Clipboard Image", arrayOf("image/png")), ClipData.Item(fpUri))
+                                cm.setPrimaryClip(cd)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (latest.text.isNotBlank() && !ClipboardSyncAccessibilityService.looksLikeBinaryGarbage(latest.text)) {
+            val txtHash = ClipboardSyncHelper.sha256Hex(latest.text)
+            if (txtHash != Prefs.getLastSyncedClipHash(this)) {
+                Prefs.recordPcClipReceived(this, txtHash, isImage = false)
+                Prefs.setLastSyncedClipHash(this, txtHash)
+                lastPcClipInjectMs = System.currentTimeMillis()
+                mainHandler.post {
+                    runCatching {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Nens PC Clipboard", latest.text))
+                    }
+                }
+            }
+        }
+        sendBroadcast(Intent(ACTION_CLIPBOARD_UPDATED).setPackage(packageName))
+    }
+
     private fun registerNetworkWatcher() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
@@ -799,20 +903,34 @@ class MyNotchReceiverService : Service() {
                 HybridClient.clearRouteCache()
                 NensLog.i("Net", "Network available (tsVpn=${NetworkHelper.isTailscaleVpnActive(this@MyNotchReceiverService)})")
                 TransferQueueManager.onNetworkChanged(this@MyNotchReceiverService)
+                sendBroadcast(
+                    Intent(ACTION_TRANSPORT_CHANGED)
+                        .setPackage(packageName)
+                        .putExtra(EXTRA_RECONNECTING, true),
+                )
+                wsClient?.forceReconnectNow()
                 scheduleIpSync()
             }
             override fun onLost(network: Network) {
                 HybridClient.clearRouteCache()
                 NensLog.w("Net", "Network lost")
+                sendBroadcast(
+                    Intent(ACTION_TRANSPORT_CHANGED)
+                        .setPackage(packageName)
+                        .putExtra(EXTRA_RECONNECTING, true),
+                )
+                wsClient?.forceReconnectNow()
                 scheduleIpSync()
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 HybridClient.clearRouteCache()
+                wsClient?.forceReconnectNow()
                 scheduleIpSync()
             }
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 HybridClient.clearRouteCache()
                 TransferQueueManager.onNetworkChanged(this@MyNotchReceiverService)
+                wsClient?.forceReconnectNow()
                 scheduleIpSync()
             }
         }
@@ -825,17 +943,24 @@ class MyNotchReceiverService : Service() {
 
     private fun scheduleIpSync() {
         val gen = netSyncGen.incrementAndGet()
-        val delaysMs = longArrayOf(500L, 2_200L, 5_500L)
+        val delaysMs = longArrayOf(350L, 1_800L, 4_500L)
         fun attempt(idx: Int) {
             if (idx >= delaysMs.size || netSyncGen.get() != gen) return
             scheduler.schedule({
                 if (netSyncGen.get() != gen) return@schedule
                 val cfg = Prefs.getPairedPc(this) ?: return@schedule
                 val ok = runCatching {
-                    HybridClient.sendHello(this, cfg, isPair = false)
-                    HybridClient.fetchPcRemoteStatus(this, cfg)
-                    sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
-                }.isSuccess
+                    val (winner, _) = HybridClient.fastParallelHealthProbe(this, cfg)
+                    val refreshedCfg = Prefs.getPairedPc(this) ?: cfg
+                    if (winner != null || idx == delaysMs.lastIndex) {
+                        HybridClient.sendHello(this, refreshedCfg, isPair = false)
+                        HybridClient.fetchPcRemoteStatus(this, refreshedCfg)
+                        sendBroadcast(Intent(ACTION_BROADCAST_STATE).setPackage(packageName))
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
                 if (!ok) {
                     attempt(idx + 1)
                 }

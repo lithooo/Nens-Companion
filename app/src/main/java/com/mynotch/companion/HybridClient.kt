@@ -93,6 +93,12 @@ data class RemotePcStatus(
     val pcMac: String = "",
     val focus: RemoteFocusStatus? = null,
     val shutdownTargetEpochMs: Long? = null,
+    val serverVersion: String = "",
+    val batteryHealth: RemoteBatteryHealth? = null,
+    val focusGuard: RemoteFocusGuard? = null,
+    val recorder: RemoteRecorderStatus? = null,
+    val liveTicker: RemoteLiveTicker? = null,
+    val clipboardLatest: RemoteClipboardLatest? = null,
 )
 
 data class RemoteNoteItem(
@@ -357,6 +363,152 @@ object HybridClient {
     fun clearRouteCache() {
         lastGoodRoute.set(null)
         lastConnectedRoute = ""
+    }
+
+    /** Opens a TCP/TLS socket to the best healthy PC endpoint for RFC 6455 WebSocket upgrade. */
+    fun openWebSocketEndpoint(ctx: Context?, cfg: PairedPcConfig): Pair<Socket, HybridEndpoint> {
+        val (sock, ep) = connectToPc(cfg, ctx)
+        sock.soTimeout = 5_000
+        return sock to ep
+    }
+
+    /** Lightweight unauthenticated `GET /health` probe (exempt from strict encryption 426). */
+    fun probeEndpointHealth(
+        host: String,
+        port: Int,
+        isHttps: Boolean,
+        route: TransportRoute,
+        timeoutMs: Int,
+    ): HealthProbeResponse? {
+        if (host.isBlank()) return null
+        val t0 = SystemClock.elapsedRealtime()
+        var s: Socket? = null
+        return try {
+            s = if (isHttps) {
+                openTlsSocket(host, port, timeoutMs).apply { soTimeout = timeoutMs }
+            } else {
+                Socket().apply {
+                    connect(InetSocketAddress(host, port), timeoutMs)
+                    tcpNoDelay = true
+                    soTimeout = timeoutMs
+                }
+            }
+            val hostHdr = if (isHttps && port == 443) host else "$host:$port"
+            val req = buildString {
+                append("GET /health HTTP/1.1\r\n")
+                append("Host: $hostHdr\r\n")
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.US_ASCII)
+            val os = s.getOutputStream()
+            os.write(req)
+            os.flush()
+            val inp = s.getInputStream().buffered(4_096)
+            val hdr = readHeaderBlock(inp) ?: return null
+            val status = parseHttpStatusCode(hdr)
+            if (status != 200) return null
+            val bodyBytes = readHttpResponseBodyBytes(inp, hdr)
+            val bodyStr = bodyBytes.toString(Charsets.UTF_8)
+            val dt = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+            MultiTransportEngine.parseHealthOrPingJson(bodyStr, route, dt)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { s?.close() }
+        }
+    }
+
+    /**
+     * Fast parallel `/health` probe across Local LAN, Tailscale, and Cloudflare Tunnel.
+     * Merges any refreshed PC endpoint metadata (`lan_ip`, `tailscale_ip`, `tunnel_url`, `port`)
+     * into `Prefs` and selects the highest-priority healthy route (`LAN -> Tailscale -> Cloudflare`).
+     */
+    fun fastParallelHealthProbe(
+        ctx: Context?,
+        cfg: PairedPcConfig,
+    ): Pair<HealthProbeResponse?, List<HealthProbeResponse>> {
+        if (ctx != null) cachedAppCtx = ctx.applicationContext
+        val effectiveCtx = ctx ?: cachedAppCtx
+        val cellularOnly = NetworkHelper.isCellularOnly(effectiveCtx)
+        val localIps = NetworkHelper.detectLocalIps()
+        val routePref = effectiveCtx?.let { Prefs.getPreferredRoute(it) } ?: preferredRoute
+        val tunnelHost = extractTunnelHost(cfg.pcTunnelUrl)
+
+        val results = Collections.synchronizedList(mutableListOf<HealthProbeResponse>())
+        val latch = java.util.concurrent.CountDownLatch(3)
+
+        Thread({
+            try {
+                if (!cellularOnly) {
+                    var lanCandidate = cfg.pcLanIp.trim()
+                    if (lanCandidate.isNotEmpty()) {
+                        val hit = probeEndpointHealth(lanCandidate, cfg.pcPort, false, TransportRoute.LAN, 1_500)
+                        if (hit != null) {
+                            results.add(hit)
+                            return@Thread
+                        }
+                    }
+                    if (localIps.lanIp.isNotBlank()) {
+                        val found = discoverPcOnLan(cfg.pcPort, 450)
+                        if (found != null && found.lanIp.isNotBlank() && found.lanIp != lanCandidate) {
+                            lanCandidate = found.lanIp
+                            val hit = probeEndpointHealth(lanCandidate, found.port, false, TransportRoute.LAN, 1_500)
+                            if (hit != null) {
+                                results.add(hit)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                latch.countDown()
+            }
+        }, "NensHealthLan").start()
+
+        Thread({
+            try {
+                val tsIp = cfg.pcTailscaleIp.trim()
+                if (tsIp.isNotEmpty()) {
+                    probeEndpointHealth(tsIp, cfg.pcPort, false, TransportRoute.TAILSCALE, 1_800)?.let {
+                        results.add(it)
+                    }
+                }
+            } finally {
+                latch.countDown()
+            }
+        }, "NensHealthTs").start()
+
+        Thread({
+            try {
+                if (tunnelHost != null) {
+                    probeEndpointHealth(tunnelHost, 443, true, TransportRoute.CLOUDFLARE, 2_200)?.let {
+                        results.add(it)
+                    }
+                }
+            } finally {
+                latch.countDown()
+            }
+        }, "NensHealthCf").start()
+
+        runCatching { latch.await(2_300L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        val snapshot = synchronized(results) { results.toList() }
+
+        if (effectiveCtx != null) {
+            for (p in snapshot) {
+                Prefs.updatePcNetworkMetadata(
+                    effectiveCtx,
+                    pcName = "",
+                    lanIp = p.lanIp,
+                    tailscaleIp = p.tailscaleIp,
+                    tunnelUrl = p.tunnelUrl,
+                    port = p.port,
+                    pcMac = "",
+                )
+            }
+        }
+        val winner = MultiTransportEngine.selectBestRoute(routePref, snapshot)
+        if (winner != null) {
+            recordRouteSuccess(effectiveCtx, winner.route.routeLabel, winner.latencyMs)
+        }
+        return winner to snapshot
     }
 
     private fun extractTunnelHost(tunnelUrl: String): String? {
@@ -1574,84 +1726,98 @@ object HybridClient {
         encryptPayload: Boolean = true,
         timeoutMs: Int = 45_000,
     ): Triple<Int, ByteArray, String> {
-        val (sock, ep) = connectToPc(cfg, ctx)
-        sock.use { s ->
-            s.soTimeout = timeoutMs
-            val key = CryptoHelper.deriveKey(cfg.token)
-            val pathOnly = pathAndQuery.substringBefore('?')
-            val activeCtx = ctx ?: cachedAppCtx
-            val strict = strictEncryptionEnabled || (activeCtx != null && Prefs.isStrictEncryptionEnabled(activeCtx))
-            val wireBody: ByteArray
-            val nonceB64: String?
-            val tsSecs: Long?
-            if (encryptPayload) {
-                val ts = CryptoHelper.currentUnixSecs()
-                tsSecs = ts
-                if (body.isNotEmpty()) {
-                    val aad = CryptoHelper.buildV2Aad(method, pathOnly, ts)
-                    val (nonce, cipher) = CryptoHelper.encryptWithAad(key, body, aad)
-                    wireBody = cipher
-                    nonceB64 = CryptoHelper.encodeNonce(nonce)
-                } else {
-                    wireBody = body
-                    nonceB64 = CryptoHelper.encodeNonce(CryptoHelper.generateNonce12())
-                }
-            } else {
-                wireBody = body
-                nonceB64 = null
-                tsSecs = null
-            }
+        var lastIo: IOException? = null
+        for (attempt in 0..1) {
+            val hadCachedRoute = lastGoodRoute.get() != null
+            val (sock, ep) = connectToPc(cfg, ctx)
+            try {
+                sock.use { s ->
+                    s.soTimeout = timeoutMs
+                    val key = CryptoHelper.deriveKey(cfg.token)
+                    val pathOnly = pathAndQuery.substringBefore('?')
+                    val activeCtx = ctx ?: cachedAppCtx
+                    val wireBody: ByteArray
+                    val nonceB64: String?
+                    val tsSecs: Long?
+                    if (encryptPayload) {
+                        val ts = CryptoHelper.currentUnixSecs()
+                        tsSecs = ts
+                        if (body.isNotEmpty()) {
+                            val aad = CryptoHelper.buildV2Aad(method, pathOnly, ts)
+                            val (nonce, cipher) = CryptoHelper.encryptWithAad(key, body, aad)
+                            wireBody = cipher
+                            nonceB64 = CryptoHelper.encodeNonce(nonce)
+                        } else {
+                            wireBody = body
+                            nonceB64 = CryptoHelper.encodeNonce(CryptoHelper.generateNonce12())
+                        }
+                    } else {
+                        wireBody = body
+                        nonceB64 = null
+                        tsSecs = null
+                    }
 
-            val hdr = buildString {
-                append("$method $pathAndQuery HTTP/1.1\r\n")
-                append("Host: ${ep.hostHeader()}\r\n")
-                append("Authorization: Bearer ${cfg.token}\r\n")
-                append("Content-Type: $contentType\r\n")
-                append("Content-Length: ${wireBody.size}\r\n")
-                if (nonceB64 != null && tsSecs != null) {
-                    append("X-Nens-Enc: aes256gcm-v2\r\n")
-                    append("X-Nens-Nonce: $nonceB64\r\n")
-                    append("X-Nens-Ts: $tsSecs\r\n")
-                }
-                if (extraHeaders.isNotEmpty()) append(extraHeaders)
-                append("Connection: close\r\n\r\n")
-            }.toByteArray(Charsets.UTF_8)
+                    val hdr = buildString {
+                        append("$method $pathAndQuery HTTP/1.1\r\n")
+                        append("Host: ${ep.hostHeader()}\r\n")
+                        append("Authorization: Bearer ${cfg.token}\r\n")
+                        append("Content-Type: $contentType\r\n")
+                        append("Content-Length: ${wireBody.size}\r\n")
+                        if (nonceB64 != null && tsSecs != null) {
+                            append("X-Nens-Enc: aes256gcm-v2\r\n")
+                            append("X-Nens-Nonce: $nonceB64\r\n")
+                            append("X-Nens-Ts: $tsSecs\r\n")
+                        }
+                        if (extraHeaders.isNotEmpty()) append(extraHeaders)
+                        append("Connection: close\r\n\r\n")
+                    }.toByteArray(Charsets.UTF_8)
 
-            val os = BufferedOutputStream(s.getOutputStream(), 16_384)
-            os.write(hdr)
-            if (wireBody.isNotEmpty()) os.write(wireBody)
-            os.flush()
+                    val os = BufferedOutputStream(s.getOutputStream(), 16_384)
+                    os.write(hdr)
+                    if (wireBody.isNotEmpty()) os.write(wireBody)
+                    os.flush()
 
-            val inp = s.getInputStream().buffered(32_768)
-            val initHdr = readHeaderBlock(inp) ?: error("Empty response from PC on $pathAndQuery")
-            val status = parseHttpStatusCode(initHdr)
-            val rawBytes = readHttpResponseBodyBytes(inp, initHdr)
-            if (status == 426) {
-                NensLog.w("HTTP", "HTTP 426 Encryption Required on $method $pathOnly via ${ep.routeLabel}")
-                throw IOException("PC requires AES-256-GCM encryption (HTTP 426)")
-            }
-            val plainBytes = try {
-                decryptResponseBody(
-                    ctx = activeCtx,
-                    key = key,
-                    method = method,
-                    pathOnly = pathOnly,
-                    initHdr = initHdr,
-                    rawBytes = rawBytes,
-                    requireEnc = encryptPayload,
-                )
-            } catch (t: Throwable) {
-                NensLog.e("Crypto", "Decrypt failed on $method $pathOnly (${ep.routeLabel})", t)
-                throw t
-            }
-            if (plainBytes.size <= 32_768) {
-                val previewTxt = runCatching { plainBytes.toString(Charsets.UTF_8) }.getOrNull()
-                if (previewTxt != null && previewTxt.contains("\"stream_enc_supported\":true")) {
-                    peerStreamEncSupported = true
+                    val inp = s.getInputStream().buffered(32_768)
+                    val initHdr = readHeaderBlock(inp) ?: throw IOException("Empty response from PC on $pathAndQuery")
+                    val status = parseHttpStatusCode(initHdr)
+                    val rawBytes = readHttpResponseBodyBytes(inp, initHdr)
+                    if (status == 426) {
+                        NensLog.w("HTTP", "HTTP 426 Encryption Required on $method $pathOnly via ${ep.routeLabel}")
+                        throw IOException("PC requires AES-256-GCM encryption (HTTP 426)")
+                    }
+                    val plainBytes = try {
+                        decryptResponseBody(
+                            ctx = activeCtx,
+                            key = key,
+                            method = method,
+                            pathOnly = pathOnly,
+                            initHdr = initHdr,
+                            rawBytes = rawBytes,
+                            requireEnc = encryptPayload,
+                        )
+                    } catch (t: Throwable) {
+                        NensLog.e("Crypto", "Decrypt failed on $method $pathOnly (${ep.routeLabel})", t)
+                        throw t
+                    }
+                    if (plainBytes.size <= 32_768) {
+                        val previewTxt = runCatching { plainBytes.toString(Charsets.UTF_8) }.getOrNull()
+                        if (previewTxt != null && previewTxt.contains("\"stream_enc_supported\":true")) {
+                            peerStreamEncSupported = true
+                        }
+                    }
+                    return Triple(status, plainBytes, ep.routeLabel)
                 }
+            } catch (io: IOException) {
+                lastIo = io
+                if (attempt == 0 && hadCachedRoute && !io.message.orEmpty().contains("HTTP 426")) {
+                    NensLog.w("HTTP", "Stale route IO failure on ${ep.routeLabel} ($pathAndQuery); clearing cache & retrying", io)
+                    clearRouteCache()
+                    continue
+                }
+                throw io
             }
-            return Triple(status, plainBytes, ep.routeLabel)
         }
+        throw lastIo ?: IOException("Request failed on $pathAndQuery")
     }
 
     private fun sendHttpRequest(
@@ -2302,68 +2468,55 @@ object HybridClient {
             port = port,
             pcMac = pcMac,
         )
-        val arr = o.optJSONArray("ambient_rgb")
-        val rgb = if (arr != null && arr.length() >= 3) {
-            intArrayOf(
-                arr.optInt(0, 56).coerceIn(0, 255),
-                arr.optInt(1, 189).coerceIn(0, 255),
-                arr.optInt(2, 248).coerceIn(0, 255),
-            )
-        } else {
-            intArrayOf(56, 189, 248)
-        }
-        val sessionsArr = o.optJSONArray("sessions")
-        val sessionsList = mutableListOf<MediaSessionItem>()
-        if (sessionsArr != null) {
-            for (i in 0 until sessionsArr.length()) {
-                val s = sessionsArr.optJSONObject(i) ?: continue
-                sessionsList.add(
-                    MediaSessionItem(
-                        sessionId = s.optString("session_id", ""),
-                        appLabel = s.optString("app_label", "Player"),
-                        title = s.optString("title", ""),
-                        artist = s.optString("artist", ""),
-                        album = s.optString("album", ""),
-                        isPlaying = s.optBoolean("is_playing", false),
-                        isActive = s.optBoolean("is_active", false),
-                    )
-                )
-            }
-        }
-        val focusObj = o.optJSONObject("focus")?.let(::parseFocusSnapshot)
-        val focusDnd = focusObj?.deepFocus ?: o.optBoolean("focus_dnd", false)
-        MyNotchReceiverService.pcFocusDndActive = focusDnd
-        if (focusObj != null) {
-            MyNotchReceiverService.updateLatestFocusStatus(focusObj)
-        }
-        val brightnessPct = if (o.has("brightness_pct") && !o.isNull("brightness_pct")) {
-            o.optInt("brightness_pct", -1).takeIf { it in 0..100 }
-        } else null
-        val shutdownTargetEpochMs = if (o.has("shutdown_target_epoch_ms") && !o.isNull("shutdown_target_epoch_ms")) {
-            o.optLong("shutdown_target_epoch_ms", 0L).takeIf { it > 0L }
-        } else null
-        return RemotePcStatus(
-            pcName = pcName,
-            trackTitle = o.optString("track_title", ""),
-            trackArtist = o.optString("track_artist", ""),
-            isPlaying = o.optBoolean("is_playing", false),
-            hasMedia = o.optBoolean("has_media", false),
-            volumePct = o.optInt("volume_pct", 50).coerceIn(0, 100),
-            muted = o.optBoolean("muted", false),
-            routeLabel = route,
-            ambientRgb = rgb,
-            sessions = sessionsList,
-            tunnelUrl = tunnelUrl,
+        val statusResult = MultiTransportEngine.parseRemoteStatusV17Json(
+            o = o,
+            fallbackPcName = cfg.pcName,
+            route = route,
             latencyMs = latencyMs,
-            batteryPct = o.optInt("battery_pct", 100).coerceIn(0, 100),
-            batteryCharging = o.optBoolean("battery_charging", false),
-            hasBattery = o.optBoolean("has_battery", false),
-            focusDnd = focusDnd,
-            brightnessPct = brightnessPct,
-            pcMac = pcMac,
-            focus = focusObj,
-            shutdownTargetEpochMs = shutdownTargetEpochMs,
+            focusParser = ::parseFocusSnapshot,
+        ).copy(pcMac = pcMac)
+        MyNotchReceiverService.pcFocusDndActive = statusResult.focusDnd
+        statusResult.focus?.let { MyNotchReceiverService.updateLatestFocusStatus(it) }
+        return statusResult
+    }
+
+    fun fetchThisPcRoots(ctx: Context, cfg: PairedPcConfig): ThisPcRootsSnapshot {
+        val (status, bytes, route) = sendHttpRawRequest(
+            cfg = cfg,
+            method = "GET",
+            pathAndQuery = "/remote/files/roots",
+            contentType = "application/json",
+            body = ByteArray(0),
+            ctx = ctx,
+            encryptPayload = true,
         )
+        if (status in 200..299) {
+            return ThisPcParser.parseRootsJson(bytes.toString(Charsets.UTF_8), route)
+        }
+        if (status == 404) {
+            val (fbStatus, fbBytes, fbRoute) = sendHttpRawRequest(
+                cfg = cfg,
+                method = "GET",
+                pathAndQuery = "/remote/files?root=this_pc",
+                contentType = "application/json",
+                body = ByteArray(0),
+                ctx = ctx,
+                encryptPayload = true,
+            )
+            if (fbStatus in 200..299) {
+                return ThisPcParser.parseRootsJson(fbBytes.toString(Charsets.UTF_8), fbRoute)
+            }
+            // Legacy PC (< v1.7.0): fall back gracefully to Downloads + Desktop shortcuts
+            return ThisPcRootsSnapshot(
+                drives = emptyList(),
+                quickAccess = listOf(
+                    QuickAccessShortcut("downloads", "Downloads", "", true),
+                    QuickAccessShortcut("desktop", "Desktop", "", true),
+                ),
+                route = fbRoute,
+            )
+        }
+        throw ThisPcParser.classifyHttpError(status, bytes.toString(Charsets.UTF_8), "/remote/files/roots")
     }
 
     fun listPcFiles(
@@ -2374,34 +2527,134 @@ object HybridClient {
     ): Pair<List<PcFileEntry>, String> {
         val encRoot = URLEncoder.encode(root, "UTF-8")
         val encPath = URLEncoder.encode(relPath, "UTF-8").replace("+", "%20")
-        val (respBody, route) = sendHttpRequest(
-            cfg,
-            "GET",
-            "/remote/files?root=$encRoot&path=$encPath",
-            "application/json",
-            ByteArray(0),
+        val pathAndQuery = "/remote/files?root=$encRoot&path=$encPath"
+        val (status, respBytes, route) = sendHttpRawRequest(
+            cfg = cfg,
+            method = "GET",
+            pathAndQuery = pathAndQuery,
+            contentType = "application/json",
+            body = ByteArray(0),
             ctx = ctx,
+            encryptPayload = true,
         )
-        val o = JSONObject(respBody)
-        if (!o.optBoolean("ok", false)) {
-            error(o.optString("error", "Failed listing PC folder"))
+        val respBody = respBytes.toString(Charsets.UTF_8)
+        if (status !in 200..299) {
+            throw ThisPcParser.classifyHttpError(status, respBody, pathAndQuery)
         }
-        val arr = o.optJSONArray("entries") ?: JSONArray()
-        val out = ArrayList<PcFileEntry>(arr.length())
-        for (i in 0 until arr.length()) {
-            val e = arr.optJSONObject(i) ?: continue
-            out.add(
-                PcFileEntry(
-                    name = e.optString("name", ""),
-                    relPath = e.optString("rel_path", ""),
-                    size = e.optLong("size", 0L),
-                    modifiedSec = e.optLong("modified", 0L),
-                    isDir = e.optBoolean("is_dir", false),
-                    ext = e.optString("ext", ""),
-                )
+        return ThisPcParser.parseEntriesJson(respBody) to route
+    }
+
+    fun uploadUriToPcFolder(
+        ctx: Context,
+        cfg: PairedPcConfig,
+        root: String,
+        relPath: String,
+        uri: Uri,
+        onProgress: (Long, Long, String) -> Unit,
+    ): Pair<String, String> {
+        val (rawName, probedSize) = resolveUriMeta(ctx, uri)
+        val totalBytes = if (probedSize >= 0L) probedSize else run {
+            ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        }
+        val encRoot = URLEncoder.encode(root, "UTF-8")
+        val encPath = URLEncoder.encode(relPath, "UTF-8").replace("+", "%20")
+        val encName = URLEncoder.encode(rawName, "UTF-8").replace("+", "%20")
+        val pathAndQuery = "/remote/files/upload?root=$encRoot&path=$encPath&name=$encName"
+
+        val useStreamEnc = peerStreamEncSupported ||
+            strictEncryptionEnabled ||
+            Prefs.isStrictEncryptionEnabled(ctx) ||
+            totalBytes > 16L * 1024L * 1024L ||
+            totalBytes < 0L
+
+        if (!useStreamEnc && totalBytes in 0L..(16L * 1024L * 1024L)) {
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Cannot read selected file")
+            onProgress(0L, bytes.size.toLong(), lastConnectedRoute.ifBlank { "Uploading..." })
+            val (status, respBytes, route) = sendHttpRawRequest(
+                cfg = cfg,
+                method = "POST",
+                pathAndQuery = pathAndQuery,
+                contentType = "application/octet-stream",
+                body = bytes,
+                extraHeaders = "X-File-Name: $encName\r\n",
+                ctx = ctx,
+                encryptPayload = true,
+                timeoutMs = 60_000,
             )
+            val bodyStr = respBytes.toString(Charsets.UTF_8)
+            if (status !in 200..299) {
+                throw ThisPcParser.classifyHttpError(status, bodyStr, pathAndQuery)
+            }
+            onProgress(bytes.size.toLong(), bytes.size.toLong(), route)
+            val savedAs = runCatching { JSONObject(bodyStr).optString("saved_as", rawName) }
+                .getOrDefault(rawName)
+                .ifBlank { rawName }
+            return savedAs to route
         }
-        return out to route
+
+        val encKey = CryptoHelper.deriveKey(cfg.token)
+        val input = ctx.contentResolver.openInputStream(uri)
+            ?: error("Cannot open selected file for reading")
+        input.use { inp ->
+            val (sock, ep) = connectToPc(cfg, ctx)
+            sock.use { s ->
+                s.soTimeout = 90_000
+                val os = BufferedOutputStream(s.getOutputStream(), 65_536)
+                val ts = CryptoHelper.currentUnixSecs()
+                val aad = CryptoHelper.buildV2Aad("POST", "/remote/files/upload", ts)
+                val (nonce, _) = CryptoHelper.encryptWithAad(encKey, ByteArray(0), aad)
+                val hdr = buildString {
+                    append("POST $pathAndQuery HTTP/1.1\r\n")
+                    append("Host: ${ep.hostHeader()}\r\n")
+                    append("Authorization: Bearer ${cfg.token}\r\n")
+                    append("X-File-Name: $encName\r\n")
+                    if (totalBytes >= 0L) append("X-File-Size: $totalBytes\r\n")
+                    append("Content-Type: application/octet-stream\r\n")
+                    append("X-Nens-Stream-Enc: ${CryptoHelper.STREAM_ENC_HEADER_VALUE}\r\n")
+                    append("X-Nens-Enc: aes256gcm-v2\r\n")
+                    append("X-Nens-Nonce: ${CryptoHelper.encodeNonce(nonce)}\r\n")
+                    append("X-Nens-Ts: $ts\r\n")
+                    append("Connection: close\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                os.write(hdr)
+
+                val buf = ByteArray(65_536)
+                var sent = 0L
+                var lastUi = 0L
+                onProgress(0L, totalBytes.coerceAtLeast(0L), ep.routeLabel)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    CryptoHelper.writeChunkedFrame(os, encKey, buf, 0, n)
+                    sent += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastUi >= 90L) {
+                        lastUi = now
+                        onProgress(sent, totalBytes.coerceAtLeast(sent), ep.routeLabel)
+                    }
+                }
+                CryptoHelper.writeChunkedEof(os)
+                os.flush()
+                onProgress(sent, totalBytes.coerceAtLeast(sent), ep.routeLabel)
+
+                val respInp = s.getInputStream().buffered(8_192)
+                val respHdr = readHeaderBlock(respInp) ?: throw IOException("Empty upload response")
+                val status = parseHttpStatusCode(respHdr)
+                val rawResp = readHttpResponseBodyBytes(respInp, respHdr)
+                val plainResp = runCatching {
+                    decryptResponseBody(ctx, encKey, "POST", "/remote/files/upload", respHdr, rawResp, false)
+                }.getOrDefault(rawResp)
+                val bodyStr = plainResp.toString(Charsets.UTF_8)
+                if (status !in 200..299) {
+                    throw ThisPcParser.classifyHttpError(status, bodyStr, pathAndQuery)
+                }
+                val savedAs = runCatching { JSONObject(bodyStr).optString("saved_as", rawName) }
+                    .getOrDefault(rawName)
+                    .ifBlank { rawName }
+                return savedAs to ep.routeLabel
+            }
+        }
     }
 
     fun createPcFolder(
@@ -3611,6 +3864,67 @@ object HybridClient {
             )
         }
         return out
+    }
+
+    fun sendFocusGuardAction(ctx: Context, cfg: PairedPcConfig, action: String): String {
+        val body = JSONObject().put("action", action).toString().toByteArray(Charsets.UTF_8)
+        val (_, route) = sendHttpRequest(cfg, "POST", "/remote/focus-guard/action", "application/json", body, ctx = ctx)
+        return route
+    }
+
+    fun sendRecorderAction(ctx: Context, cfg: PairedPcConfig, action: String): String {
+        val body = JSONObject().put("action", action).toString().toByteArray(Charsets.UTF_8)
+        val (_, route) = sendHttpRequest(cfg, "POST", "/remote/recorder/action", "application/json", body, ctx = ctx)
+        return route
+    }
+
+    fun sendTickerAction(ctx: Context, cfg: PairedPcConfig, action: String, mode: String? = null): String {
+        val obj = JSONObject().put("action", action)
+        if (!mode.isNullOrBlank()) obj.put("mode", mode)
+        val (_, route) = sendHttpRequest(
+            cfg,
+            "POST",
+            "/remote/ticker/action",
+            "application/json",
+            obj.toString().toByteArray(Charsets.UTF_8),
+            ctx = ctx,
+        )
+        return route
+    }
+
+    fun fetchLatestClipboard(ctx: Context, cfg: PairedPcConfig): RemoteClipboardLatest? {
+        val (status, respBytes, _) = sendHttpRawRequest(
+            cfg = cfg,
+            method = "GET",
+            pathAndQuery = "/remote/clipboard/latest",
+            contentType = "application/json",
+            body = ByteArray(0),
+            ctx = ctx,
+            encryptPayload = true,
+        )
+        if (status !in 200..299) return null
+        val o = JSONObject(respBytes.toString(Charsets.UTF_8))
+        return MultiTransportEngine.parseClipboardLatest(o.optJSONObject("clipboard"))
+    }
+
+    fun fetchLatestClipboardImage(ctx: Context, cfg: PairedPcConfig, id: Long? = null): ByteArray? {
+        val pq = if (id != null && id > 0L) "/remote/clipboard/image?id=$id" else "/remote/clipboard/image"
+        val (status, respBytes, _) = sendHttpRawRequest(
+            cfg = cfg,
+            method = "GET",
+            pathAndQuery = pq,
+            contentType = "application/json",
+            body = ByteArray(0),
+            ctx = ctx,
+            encryptPayload = true,
+            timeoutMs = 20_000,
+        )
+        return if (status in 200..299 && respBytes.isNotEmpty()) respBytes else null
+    }
+
+    fun sendClipboardUndo(ctx: Context, cfg: PairedPcConfig): String {
+        val (_, route) = sendHttpRequest(cfg, "POST", "/remote/clipboard/undo", "application/json", ByteArray(0), ctx = ctx)
+        return route
     }
 
     fun sendWebcamFrame(cfg: PairedPcConfig, jpeg: ByteArray) {

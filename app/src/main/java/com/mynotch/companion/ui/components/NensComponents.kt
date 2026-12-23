@@ -872,18 +872,23 @@ fun NensStatusPill(
     encV2Active: Boolean,
     strictEncryption: Boolean,
     modifier: Modifier = Modifier,
+    reconnecting: Boolean = false,
 ) {
-    val (label, dotColor) = when {
-        !isPaired -> "Unpaired" to NensColors.AccentAmber
-        !isOnline || routeLabel.contains("Offline", ignoreCase = true) ->
-            "Offline" to NensColors.AccentRose
-        strictEncryption -> "Strict AES v2" to NensColors.AccentEmerald
-        routeLabel.contains("Cloudflare", ignoreCase = true) ->
-            "Cloudflare · TLS" to NensColors.AccentViolet
-        routeLabel.contains("Tailscale", ignoreCase = true) ->
-            (if (encV2Active) "Tailscale · AES v2" else "Tailscale") to NensColors.AccentCyan
-        else ->
-            (if (encV2Active) "LAN · AES v2" else "LAN · AES") to NensColors.AccentEmerald
+    val label = com.mynotch.companion.MultiTransportEngine.formatTransportPillLabel(
+        isPaired = isPaired,
+        isOnline = isOnline,
+        reconnecting = reconnecting,
+        routeLabel = routeLabel,
+        encV2Active = encV2Active,
+        strictEncryption = strictEncryption,
+    )
+    val dotColor = when {
+        !isPaired -> NensColors.AccentAmber
+        reconnecting -> NensColors.AccentAmber
+        !isOnline || routeLabel.contains("Offline", ignoreCase = true) -> NensColors.AccentRose
+        routeLabel.contains("Cloudflare", ignoreCase = true) -> NensColors.AccentViolet
+        routeLabel.contains("Tailscale", ignoreCase = true) -> NensColors.AccentCyan
+        else -> NensColors.AccentEmerald
     }
 
     val pulse = rememberInfiniteTransition(label = "pillPulse")

@@ -44,8 +44,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
@@ -57,6 +60,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
@@ -154,6 +159,9 @@ fun RemoteScreen(
     onCancelShutdownTimer: () -> Unit,
     onQuickScreenshot: () -> Unit,
     onOpenWebcam: () -> Unit,
+    onFocusGuardAction: (String) -> Unit = {},
+    onRecorderAction: (String) -> Unit = {},
+    onTickerAction: (String) -> Unit = {},
 ) {
     val cfg = state.pairedPc
     val st = state.remoteStatus
@@ -575,6 +583,377 @@ fun RemoteScreen(
                     if (cfg != null) {
                         item(key = "pc_system_monitor") {
                             SystemMonitorCard(stats = state.systemStats)
+                        }
+                    }
+
+                    // Laptop Battery Health Card (v1.7.0)
+                    val batHealth = st?.batteryHealth
+                    if (cfg != null && batHealth?.hasBattery == true) {
+                        item(key = "pc_battery_health_card") {
+                            val batColor = when {
+                                batHealth.activeAlert != null -> NensColors.AccentAmber
+                                !batHealth.isCharging && batHealth.percent <= 20 -> NensColors.AccentRose
+                                else -> NensColors.AccentEmerald
+                            }
+                            val remStr = batHealth.remainingMinutes?.takeIf { it > 0 }?.let { mins ->
+                                if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins}m"
+                            }
+                            NensCard(
+                                containerColor = NensColors.CardSurface,
+                                cornerRadius = 24.dp,
+                                borderColor = if (batHealth.activeAlert != null) NensColors.AccentAmber.copy(alpha = 0.30f) else NensColors.HairlineRim,
+                                contentPadding = PaddingValues(16.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(batColor.copy(alpha = 0.14f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (batHealth.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                                                contentDescription = "Laptop Battery",
+                                                tint = batColor,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = "Laptop Battery Health",
+                                                color = NensColors.TextPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = buildList {
+                                                    add(
+                                                        when {
+                                                            batHealth.isCharging -> "Charging"
+                                                            batHealth.onAc -> "On AC Power"
+                                                            else -> "On Battery"
+                                                        },
+                                                    )
+                                                    if (remStr != null) add("~$remStr left")
+                                                }.joinToString(" · "),
+                                                style = TabularStyle,
+                                                color = NensColors.TextSecondary,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        OdometerText(
+                                            text = "${batHealth.percent}%",
+                                            color = batColor,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        batHealth.watts?.takeIf { it > 0.1f }?.let { w ->
+                                            OdometerText(
+                                                text = String.format(Locale.US, "%.1f W", w),
+                                                color = NensColors.AccentCyan,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (batHealth.alert80Enabled || batHealth.alert20Enabled || batHealth.activeAlert != null) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (batHealth.alert80Enabled) {
+                                            NensPillChip(
+                                                label = "80% Charge Limit",
+                                                selected = batHealth.percent >= 80 && batHealth.isCharging,
+                                                accent = NensColors.AccentAmber,
+                                                onClick = {},
+                                            )
+                                        }
+                                        if (batHealth.alert20Enabled) {
+                                            NensPillChip(
+                                                label = "20% Low Alert",
+                                                selected = batHealth.percent <= 20 && !batHealth.isCharging,
+                                                accent = NensColors.AccentRose,
+                                                onClick = {},
+                                            )
+                                        }
+                                    }
+                                }
+                                batHealth.activeAlert?.let { alertMsg ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = NensColors.AccentAmber.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.5.dp, NensColors.AccentAmber.copy(alpha = 0.30f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = alertMsg,
+                                            color = NensColors.AccentAmber,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Nens v1.7.0 Feature Sync Card (Screen Recorder, Focus Distraction Guard, Live Ticker)
+                    if (cfg != null && (st?.recorder != null || st?.focusGuard != null || st?.liveTicker != null)) {
+                        item(key = "nens_v17_controls_card") {
+                            NensCard(
+                                containerColor = NensColors.CardSurface,
+                                cornerRadius = 24.dp,
+                                contentPadding = PaddingValues(16.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    // 1. Screen Recorder
+                                    st?.recorder?.let { rec ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FiberManualRecord,
+                                                        contentDescription = null,
+                                                        tint = if (rec.active && !rec.paused) NensColors.AccentRose else NensColors.TextMuted,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Text(
+                                                        text = "Screen Recorder",
+                                                        color = NensColors.TextPrimary,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = when {
+                                                        rec.active && rec.paused -> "Paused · ${formatCountdown(rec.elapsedSecs)}"
+                                                        rec.active -> "REC ${formatCountdown(rec.elapsedSecs)}"
+                                                        else -> "Ready (${rec.format.uppercase(Locale.US)})"
+                                                    },
+                                                    style = TabularStyle,
+                                                    color = if (rec.active) NensColors.AccentRose else NensColors.TextSecondary,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                NensPillChip(
+                                                    label = if (rec.active) "Stop" else "Start",
+                                                    selected = rec.active,
+                                                    accent = if (rec.active) NensColors.AccentRose else NensColors.AccentEmerald,
+                                                    onClick = { onRecorderAction(if (rec.active) "stop" else "start") },
+                                                )
+                                                if (rec.active) {
+                                                    NensPillChip(
+                                                        label = if (rec.paused) "Resume" else "Pause",
+                                                        selected = rec.paused,
+                                                        accent = NensColors.AccentAmber,
+                                                        onClick = { onRecorderAction("pause") },
+                                                    )
+                                                }
+                                                NensPillChip(
+                                                    label = "Include Nens",
+                                                    selected = rec.includeNens,
+                                                    accent = NensColors.AccentCyan,
+                                                    onClick = { onRecorderAction("toggle_include_nens") },
+                                                )
+                                                NensPillChip(
+                                                    label = "GIF Mode",
+                                                    selected = rec.gifMode,
+                                                    accent = NensColors.AccentViolet,
+                                                    onClick = { onRecorderAction("toggle_gif_mode") },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // 2. Focus Distraction Guard
+                                    st?.focusGuard?.let { fg ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Shield,
+                                                        contentDescription = null,
+                                                        tint = when {
+                                                            fg.activeNudge != null -> NensColors.AccentAmber
+                                                            fg.enabled -> NensColors.AccentEmerald
+                                                            else -> NensColors.TextMuted
+                                                        },
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Text(
+                                                        text = "Focus Distraction Guard",
+                                                        color = NensColors.TextPrimary,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = when {
+                                                        fg.snoozed -> "Snoozed"
+                                                        fg.activeNudge != null -> fg.activeNudge
+                                                        fg.enabled -> "Active"
+                                                        else -> "Off"
+                                                    },
+                                                    color = if (fg.activeNudge != null) NensColors.AccentAmber else NensColors.TextSecondary,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                NensPillChip(
+                                                    label = if (fg.enabled) "Guard ON" else "Guard OFF",
+                                                    selected = fg.enabled,
+                                                    accent = NensColors.AccentEmerald,
+                                                    onClick = { onFocusGuardAction("toggle") },
+                                                )
+                                                NensPillChip(
+                                                    label = "Snooze 5m",
+                                                    selected = fg.snoozed,
+                                                    accent = NensColors.AccentAmber,
+                                                    onClick = { onFocusGuardAction("snooze_5m") },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // 3. Live Ticker Quick Card
+                                    st?.liveTicker?.let { ticker ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ShowChart,
+                                                        contentDescription = null,
+                                                        tint = NensColors.AccentCyan,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Column {
+                                                        Text(
+                                                            text = "Live Ticker · ${ticker.modeLabel}",
+                                                            color = NensColors.TextPrimary,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                        if (ticker.summary.isNotBlank()) {
+                                                            Text(
+                                                                text = ticker.summary,
+                                                                style = TabularStyle,
+                                                                color = NensColors.AccentEmerald,
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ticker.items.take(3).forEach { ti ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        if (ti.isLive) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(NensColors.AccentEmerald),
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = ti.symbol,
+                                                            color = NensColors.TextPrimary,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        if (ti.secondary.isNotBlank()) {
+                                                            Text(
+                                                                text = ti.secondary,
+                                                                color = NensColors.TextMuted,
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = ti.primary,
+                                                        style = TabularStyle,
+                                                        color = if (ti.isLive) NensColors.AccentEmerald else NensColors.TextSecondary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                NensPillChip(
+                                                    label = "Cycle Mode",
+                                                    selected = false,
+                                                    accent = NensColors.AccentCyan,
+                                                    onClick = { onTickerAction("cycle_mode") },
+                                                )
+                                                NensPillChip(
+                                                    label = "Refresh",
+                                                    selected = false,
+                                                    accent = NensColors.AccentEmerald,
+                                                    onClick = { onTickerAction("refresh") },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

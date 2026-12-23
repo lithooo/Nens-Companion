@@ -4,18 +4,18 @@
 
 # Nens Companion
 
-**Pure `#000000` OLED Android Companion (`v5.4.0`) for [Nens on Windows (`v1.1.0`)](https://github.com/lithooo/Nens).**
+**Pure `#000000` OLED Android Companion (`v5.5.0`) for [Nens on Windows (`v1.7.0`)](https://github.com/lithooo/Nens).**
 
-[![Release](https://img.shields.io/badge/Download-v5.4.0-34D399?style=for-the-badge)](https://github.com/lithooo/Nens-Companion/releases/tag/v5.4.0)
+[![Release](https://img.shields.io/badge/Download-v5.5.0-34D399?style=for-the-badge)](https://github.com/lithooo/Nens-Companion/releases/tag/v5.5.0)
 [![CI](https://img.shields.io/github/actions/workflow/status/lithooo/Nens-Companion/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/lithooo/Nens-Companion/actions/workflows/ci.yml)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(SDK%2026--35)-34D399?style=for-the-badge&logo=android)](https://github.com/lithooo/Nens-Companion/releases/latest)
-[![Windows Host](https://img.shields.io/badge/Windows%20Host-Nens%20v1.1.0-38BDF8?style=for-the-badge&logo=windows)](https://github.com/lithooo/Nens)
+[![Windows Host](https://img.shields.io/badge/Windows%20Host-Nens%20v1.7.0-38BDF8?style=for-the-badge&logo=windows)](https://github.com/lithooo/Nens)
 [![License: MIT](https://img.shields.io/badge/License-MIT-94A3B8?style=for-the-badge)](LICENSE)
 
 <br />
 
-<a href="https://github.com/lithooo/Nens-Companion/releases/download/v5.4.0/NensCompanion-v5.4.0.apk"><img src="https://img.shields.io/badge/Download_APK-NensCompanion_v5.4.0-10B981?style=for-the-badge&logo=android" alt="Download Signed APK" /></a>&nbsp;
-<a href="https://github.com/lithooo/Nens/releases/latest"><img src="https://img.shields.io/badge/Get_Windows_Host-Nens_v1.1.0-0EA5E9?style=for-the-badge&logo=windows" alt="Get Windows Host" /></a>
+<a href="https://github.com/lithooo/Nens-Companion/releases/download/v5.5.0/NensCompanion-v5.5.0.apk"><img src="https://img.shields.io/badge/Download_APK-NensCompanion_v5.5.0-10B981?style=for-the-badge&logo=android" alt="Download Signed APK" /></a>&nbsp;
+<a href="https://github.com/lithooo/Nens/releases/latest"><img src="https://img.shields.io/badge/Get_Windows_Host-Nens_v1.7.0-0EA5E9?style=for-the-badge&logo=windows" alt="Get Windows Host" /></a>
 
 </div>
 
@@ -48,10 +48,11 @@
 
 ---
 
-## What's New in `v5.4.0` (`versionCode = 16`)
+## What's New in `v5.5.0` (`versionCode = 17`)
 
-- **2026 Obsidian OLED Visual Overhaul**: Pure `#000000` canvas paired with layered tonal surfaces (`#0C0C0F` recessed wells, `#15151A` cards, `#1E1E25` pressed capsules), `0.75dp` top-edge specular gradient rims, `26sp` tight display headings, tabular numerals (`tnum`), circular accent badges in the `2×2` Quick Actions & Core Tools grids, and an elevated floating navigation pill (`#141418`).
-- **Direct Full-Canvas Trackpad**: Tapping the **Trackpad** tab now opens directly into the full-canvas touch & desktop stream surface with the bottom navigation bar kept visible for 1-tap switching, an optional **Focus / Nav** immersion pill, and clean **Stream & Trackpad Settings** sensitivity control inside the sheet (`Low ~300 KB/s`, `Balanced ~800 KB/s`, `Ultra ~2 MB/s`).
+- **Full "This PC" File Explorer**: Browse every mounted Windows drive (`C:`, `D:`, `E:`, etc.) with volume labels & storage usage bars, Quick Access shortcuts (`Desktop`, `Downloads`, `Documents`, `Pictures`, `User Profile`), clickable Breadcrumb Navigation, direct upload into the open folder, and clean HTTP `403` handling for protected Windows system folders.
+- **Bulletproof Multi-Transport Engine & WebSocket Keepalive**: Parallel `/health` probing across **LAN**, **Tailscale**, and **Cloudflare Tunnel** (`LAN -> Tailscale -> Cloudflare`), automatic endpoint refresh, RFC 6455 WebSocket keepalive matching PC's `18s` Ping / `50s` idle timeout, instant network-switch reconnect, live transport pill badge (`Reconnecting...`, `LAN`, `Tailscale`, `Cloudflare Tunnel`), and one-tap **Re-probe Route**.
+- **Full Nens `v1.7.0` Feature Sync**: Laptop Battery Health (live Watts, remaining time, 80%/20% alerts), Focus Distraction Guard (`Toggle` / `Snooze 5m`), Screen Recorder controls (`Start`/`Stop`/`Pause`, `Include Nens`, `GIF Mode`), Live Ticker card (`Cycle Mode` / `Refresh`), and live PC Clipboard + Screenshot preview with **Copy**, **Save**, and **Undo PC**.
 
 ---
 
@@ -71,12 +72,12 @@
 
 ```mermaid
 flowchart LR
-    PH["Android (Nens Companion v5.4.0)"]
+    PH["Android (Nens Companion v5.5.0)"]
     R1["USB ADB · Wired"]
     R2["Local Wi-Fi · LAN"]
     R3["Tailscale · Mesh"]
     R4["Cloudflare · HTTPS 443"]
-    PC["Windows PC (Nens v1.1.0)"]
+    PC["Windows PC (Nens v1.7.0)"]
 
     PH <-->|"AES-256-GCM"| R1 <--> PC
     PH <-->|"AES-256-GCM"| R2 <--> PC
@@ -93,8 +94,8 @@ flowchart LR
 <summary><strong>Quick Start, Permissions & 4-Route Pairing</strong></summary>
 
 ### Install & Permissions
-1. Install **[Nens `v1.1.0` on Windows](https://github.com/lithooo/Nens/releases/latest)**.
-2. Download and install the signed **`NensCompanion-v5.4.0.apk`** from **[Releases](https://github.com/lithooo/Nens-Companion/releases/tag/v5.4.0)** (Android 8.0+, SDK 26–35).
+1. Install **[Nens `v1.7.0` on Windows](https://github.com/lithooo/Nens/releases/latest)**.
+2. Download and install the signed **`NensCompanion-v5.5.0.apk`** from **[Releases](https://github.com/lithooo/Nens-Companion/releases/tag/v5.5.0)** (Android 8.0+, SDK 26–35).
 3. Open **Settings → Permissions Health** to review:
    - **Notifications:** Mirrors phone notifications to Windows with inline Quick Reply.
    - **Battery Unrestricted:** Prevents OEM Doze from sleeping background sync.
